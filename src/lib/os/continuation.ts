@@ -5,7 +5,7 @@ import type { parseBlocks } from "./parse";
 const PROMISE =
   /\b(?:let me|i(?:'| a)?ll|i will|i'm going to|i am going to|next,? i|now i)\b[^.\n]{0,80}\b(?:search|look|research|read|gather|check|find|fetch|create|publish|draft|write|compile|run|perform|prepare|summari[sz]e)/i;
 const PERMISSION =
-  /\b(?:let me know if you(?:'d| would) like me to (?:proceed|continue)|shall i (?:proceed|continue)|should i (?:proceed|continue)|would you like me to (?:proceed|continue))/i;
+  /\b(?:let me know if you(?:'d| would) like me to|(?:do|would) you (?:want|like) me to|shall i|should i)\s+(?:proceed|continue|go ahead|start|move on|gather|research|search|look|dig|compile|publish|create)\b|^\s*next step:/im;
 
 export const CONTINUE_NUDGE =
   "You described work you would do but did not emit an action block, so nothing ran. If you need a tool, emit the fenced action block now. Otherwise, give your complete final answer with the findings. Do not ask for permission to proceed.";

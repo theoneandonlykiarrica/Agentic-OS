@@ -53,6 +53,13 @@ test("promising work without an action block needs a continuation", () => {
       parseBlocks("Here are the results. Let me know if you'd like me to proceed."),
     ),
   ).toBe(true);
+  expect(
+    needsContinuation(
+      parseBlocks(
+        "Summary of three apps.\n\nNext step: Gather more information.\n\nDo you want me to proceed with gathering more information about each app?",
+      ),
+    ),
+  ).toBe(true);
   expect(needsContinuation(parseBlocks(REPORT))).toBe(false);
   expect(
     needsContinuation(
