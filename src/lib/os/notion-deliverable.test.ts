@@ -1,4 +1,9 @@
-import { isThinBody, notionUrlFrom, prepareNotionParams } from "./notion-deliverable";
+import {
+  isThinBody,
+  mergeNotionActions,
+  notionUrlFrom,
+  prepareNotionParams,
+} from "./notion-deliverable";
 import { needsContinuation } from "./continuation";
 import { parseBlocks } from "./parse";
 
@@ -68,4 +73,23 @@ test("promising work without an action block needs a continuation", () => {
       ),
     ),
   ).toBe(false);
+});
+
+test("several page requests from one reply are merged into one page with a section each", () => {
+  const merged = mergeNotionActions([
+    {
+      type: "notion_create_page",
+      summary: "Intro",
+      params: { title: "Comparison", body: "Three apps compared." },
+    },
+    {
+      type: "notion_create_page",
+      summary: "CareLinx",
+      params: { title: "CareLinx", content: "Matches caregivers." },
+    },
+  ]);
+  expect(merged.params).toEqual({
+    title: "Comparison",
+    body: "Three apps compared.\n\n## CareLinx\n\nMatches caregivers.",
+  });
 });

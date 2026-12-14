@@ -27,32 +27,37 @@ export function parseBlocks(raw: string): Parsed {
     invalidBlocks: 0,
   };
   // Small models often fence a block as ```json (or bare ```); recover the ones whose shape is unambiguous.
-  const inferred = raw.replace(/```(?:json)?[ \t]*\n(\{[\s\S]*?\})\s*```/g, (m, body: string) => {
-    try {
-      const j = JSON.parse(body.trim()) as {
-        type?: unknown;
-        params?: unknown;
-        to?: unknown;
-        message?: unknown;
-        goal?: unknown;
-        steps?: unknown;
-      };
-      const kind =
-        typeof j.type === "string" &&
-        /^[a-z]+(?:_[a-z]+)+$/.test(j.type) &&
-        j.params &&
-        typeof j.params === "object"
-          ? "action"
-          : typeof j.to === "string" && typeof j.message === "string" && Object.keys(j).length === 2
-            ? "handoff"
-            : typeof j.goal === "string" && Array.isArray(j.steps)
-              ? "plan"
-              : null;
-      return kind ? "```" + kind + "\n" + body + "\n```" : m;
-    } catch {
-      return m;
-    }
-  });
+  const inferred = raw.replace(
+    /```(?:(?!(?:action|handoff|plan|note|lesson|project)\b)[A-Za-z]+)?[ \t]*\n(\{[\s\S]*?\})\s*```/g,
+    (m, body: string) => {
+      try {
+        const j = JSON.parse(body.trim()) as {
+          type?: unknown;
+          params?: unknown;
+          to?: unknown;
+          message?: unknown;
+          goal?: unknown;
+          steps?: unknown;
+        };
+        const kind =
+          typeof j.type === "string" &&
+          /^[a-z]+(?:_[a-z]+)+$/.test(j.type) &&
+          j.params &&
+          typeof j.params === "object"
+            ? "action"
+            : typeof j.to === "string" &&
+                typeof j.message === "string" &&
+                Object.keys(j).length === 2
+              ? "handoff"
+              : typeof j.goal === "string" && Array.isArray(j.steps)
+                ? "plan"
+                : null;
+        return kind ? "```" + kind + "\n" + body + "\n```" : m;
+      } catch {
+        return m;
+      }
+    },
+  );
   const re = /```(action|handoff|note|project|plan|lesson)\s*\n([\s\S]*?)```/g;
   out.text = inferred
     .replace(re, (_m, kind: string, body: string) => {

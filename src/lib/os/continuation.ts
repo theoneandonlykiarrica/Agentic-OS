@@ -8,7 +8,7 @@ const PERMISSION =
   /\b(?:let me know if you(?:'d| would) like me to|(?:do|would) you (?:want|like) me to|shall i|should i)\s+(?:proceed|continue|go ahead|start|move on|gather|research|search|look|dig|compile|publish|create)\b|^\s*next step:/im;
 
 export const CONTINUE_NUDGE =
-  "You described work you would do but did not emit an action block, so nothing ran. If you need a tool, emit the fenced action block now. Otherwise, give your complete final answer with the findings. Do not ask for permission to proceed.";
+  "You described work you would do but did not emit an action block, so nothing ran. If you need a tool, emit it now in a fence labelled exactly action (```action then the JSON on the next line). Otherwise, give your complete final answer with the findings. Do not ask for permission to proceed.";
 
 export function needsContinuation(parsed: ReturnType<typeof parseBlocks>) {
   if (parsed.actions.length || parsed.handoffs.length || parsed.plans.length) return false;

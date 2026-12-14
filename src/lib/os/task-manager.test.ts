@@ -114,3 +114,31 @@ test("blocks at a newly requested approval instead of evaluating or completing",
     error: "Waiting for your approval: Send the report",
   });
 });
+
+test("a Notion deliverable step is not completed until a page is actually published", async () => {
+  setState((state) => ({
+    ...state,
+    tasks: [
+      {
+        ...structuredClone(assignment),
+        title: "Publish report to Notion",
+        objective: "Publish report to Notion",
+      },
+    ],
+  }));
+  ask.mockResolvedValue({
+    id: "reply",
+    role: "assistant",
+    content: "Finding A: public source https://example.com/a. I'll create the Notion page next.",
+    at: 1,
+  });
+  streamChat.mockResolvedValue(
+    evaluation("complete", "Finding A: public source https://example.com/a."),
+  );
+
+  const status = await runTask("assignment");
+
+  expect(status).toBe("failed");
+  expect(getState().tasks[0]?.error).toContain("No Notion page was created");
+  expect(ask.mock.calls.at(-1)?.[1]).toContain("No Notion page was created");
+});

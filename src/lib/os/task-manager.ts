@@ -61,6 +61,28 @@ function stepPosition(task: Task) {
   return { parent, index: steps.findIndex((t) => t.id === task.id) + 1, total: steps.length };
 }
 
+// A step whose deliverable is a Notion page only passes once the page actually exists.
+function missingNotionPage(task: Task) {
+  const step = stepPosition(task);
+  if (step && step.index !== step.total) return "";
+  const spec = [
+    task.title,
+    task.objective,
+    task.deliverable,
+    ...(task.acceptanceCriteria ?? []),
+  ].join(" ");
+  if (!/notion/i.test(spec)) return "";
+  const root = getTask(task.parentId ?? task.id);
+  if (root?.deliverableUrl) return "";
+  trace({
+    kind: "notion",
+    agent: task.agent,
+    taskId: task.id,
+    message: `"${task.title}" not complete: no Notion page was published`,
+  });
+  return "No Notion page was created, so this is not done. Emit one notion_create_page action now, in a fence labelled exactly action, with the complete report (all findings and source links) in params.body.";
+}
+
 function getTask(taskId: string) {
   return getState().tasks.find((task) => task.id === taskId);
 }
@@ -229,7 +251,8 @@ async function continueUntilTerminal(
       });
       return "failed";
     }
-    if (result.passed) {
+    const missingPage = result.passed ? missingNotionPage(getTask(taskId) ?? task) : "";
+    if (result.passed && !missingPage) {
       moveTask(taskId, "completed", {
         result: work,
         progress: "All acceptance criteria passed with evidence from the work.",
@@ -237,7 +260,7 @@ async function continueUntilTerminal(
       });
       return "completed";
     }
-    if (result.decision === "blocked") {
+    if (result.decision === "blocked" && !missingPage) {
       moveTask(taskId, "blocked", {
         result: work,
         error: result.feedback || "The evaluator found an unresolved blocker.",
@@ -248,12 +271,16 @@ async function continueUntilTerminal(
     if (attempt === MAX_ATTEMPTS) {
       moveTask(taskId, "failed", {
         result: work,
-        error: result.feedback || "Acceptance criteria were not met within the attempt limit.",
+        error:
+          missingPage ||
+          result.feedback ||
+          "Acceptance criteria were not met within the attempt limit.",
         progress: "Stopped after the bounded continuation limit.",
       });
       return "failed";
     }
-    feedback = result.feedback || "Address every criterion that lacks direct evidence.";
+    feedback =
+      missingPage || result.feedback || "Address every criterion that lacks direct evidence.";
   }
   return "failed";
 }
@@ -372,21 +399,22 @@ async function runParent(task: Task): Promise<TaskStatus> {
     });
     return "failed";
   }
-  if (initialEvaluation.passed) {
+  const parentMissingPage = initialEvaluation.passed ? missingNotionPage(task) : "";
+  if (initialEvaluation.passed && !parentMissingPage) {
     moveTask(task.id, "completed", {
       progress: "Acceptance criteria validated; final deliverable produced.",
       error: "",
     });
     return "completed";
   }
-  if (initialEvaluation.decision === "blocked") {
+  if (initialEvaluation.decision === "blocked" && !parentMissingPage) {
     moveTask(task.id, "blocked", {
       error: initialEvaluation.feedback || "The evaluator found an unresolved blocker.",
       progress: "Parent task paused for human input.",
     });
     return "blocked";
   }
-  return continueUntilTerminal(task, childWork, initialEvaluation.feedback);
+  return continueUntilTerminal(task, childWork, parentMissingPage || initialEvaluation.feedback);
 }
 
 async function runTaskInternal(task: Task): Promise<TaskStatus> {

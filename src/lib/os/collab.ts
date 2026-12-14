@@ -27,7 +27,7 @@ import { isLowRiskWrite, isRead, shouldAutoRunRead } from "./actions";
 import { execute } from "./executors";
 import { buildSkillContext } from "./skills";
 import { buildSharedConversationMemory } from "./memory";
-import { prepareNotionParams } from "./notion-deliverable";
+import { mergeNotionActions, prepareNotionParams } from "./notion-deliverable";
 import { trace } from "./trace";
 import { asksForDirection, needsContinuation } from "./continuation";
 
@@ -331,7 +331,8 @@ If you are the coordinator, use this page as parentId for the final consolidated
   const notionActions = st.settings.autonomousResearch
     ? allowed.filter((a) => a.type === "notion_create_page")
     : [];
-  const notionAction = notionActions[0];
+  const notionAction =
+    notionActions.length > 1 ? mergeNotionActions(notionActions) : notionActions[0];
   const lowRisk = st.settings.autonomousResearch
     ? allowed.filter((a) => isLowRiskWrite(a.type))
     : [];
@@ -437,17 +438,15 @@ If you are the coordinator, use this page as parentId for the final consolidated
     });
   }
   const publicationNotice =
-    notionActions.length > 1
-      ? "Only one Notion page is published per huddle; additional page requests were skipped."
-      : notionAction && !notionDestination
-        ? "Notion publishing was skipped because no destination is configured. Add this coordinator's workspace page or a default parent page in Settings."
-        : notionAction && !shouldPublishNotion
-          ? !allowFinalization
-            ? "Notion publishing was deferred until all selected teammates have completed their work."
-            : "Notion publishing was skipped. Only the coordinator can publish one final page after pending lookups are resolved."
-          : st.settings.autonomousResearch && finalTurn && !notionAction && !statusRequest
-            ? "The huddle is complete, but no Notion page was published because the coordinator did not submit a page action."
-            : "";
+    notionAction && !notionDestination
+      ? "Notion publishing was skipped because no destination is configured. Add this coordinator's workspace page or a default parent page in Settings."
+      : notionAction && !shouldPublishNotion
+        ? !allowFinalization
+          ? "Notion publishing was deferred until all selected teammates have completed their work."
+          : "Notion publishing was skipped. Only the coordinator can publish one final page after pending lookups are resolved."
+        : st.settings.autonomousResearch && finalTurn && !notionAction && !statusRequest
+          ? "The huddle is complete, but no Notion page was published because the coordinator did not submit a page action."
+          : "";
   const readResultText = readResults.length > 0 ? readResults.join("\n\n") : "";
   const content =
     [

@@ -68,3 +68,10 @@ describe("blocks fenced as json", () => {
     expect(p.text).not.toContain("notion_create_page");
   });
 });
+
+test("an action fenced with an arbitrary label such as fenced is recovered", () => {
+  const parsed = parseBlocks(
+    'Here it is.\n```fenced\n{"type":"notion_create_page","summary":"Publish","params":{"title":"Report","body":"Findings"}}\n```',
+  );
+  expect(parsed.actions.map((a) => a.type)).toEqual(["notion_create_page"]);
+});

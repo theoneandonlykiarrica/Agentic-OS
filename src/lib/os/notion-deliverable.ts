@@ -56,3 +56,28 @@ export function prepareNotionParams(
 
 export const notionUrlFrom = (result: string) =>
   result.match(/Created Notion page (\S+?)\.?(?:\s|$)/)?.[1];
+
+/** Small models split one report into several page requests; fold them into one page with a section per request. */
+export function mergeNotionActions<T extends { summary: string; params: Record<string, unknown> }>(
+  actions: T[],
+): T {
+  const [first, ...rest] = actions;
+  const bodyOf = (p: Record<string, unknown>) =>
+    (
+      asText(p["body"]) ||
+      asText(p["content"]) ||
+      asText(p["markdown"]) ||
+      asText(p["text"])
+    ).trim();
+  const body = [
+    bodyOf(first!.params),
+    ...rest.map((a) => `## ${String(a.params["title"] || a.summary)}\n\n${bodyOf(a.params)}`),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  const images = actions.flatMap((a) =>
+    Array.isArray(a.params["images"]) ? a.params["images"] : [],
+  );
+  const { content: _c, markdown: _m, text: _t, ...params } = first!.params;
+  return { ...first!, params: { ...params, body, ...(images.length ? { images } : {}) } };
+}

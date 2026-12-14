@@ -22,7 +22,7 @@ import { buildSkillContext } from "./skills";
 import { isEmailReadRequest, recentEmailQuery } from "./email-workflow";
 import { buildSharedConversationMemory } from "./memory";
 import { trace } from "./trace";
-import { notionUrlFrom, prepareNotionParams } from "./notion-deliverable";
+import { mergeNotionActions, notionUrlFrom, prepareNotionParams } from "./notion-deliverable";
 import { CONTINUE_NUDGE, needsContinuation } from "./continuation";
 
 const timedExecute = async (a: Parameters<typeof execute>[0]) => {
@@ -257,7 +257,8 @@ The user has been idle in this chat. Start a conversation only if you have a con
     !opts.proactive && st.settings.autonomousResearch
       ? allowed.filter((a) => a.type === "notion_create_page")
       : [];
-  const notionAction = notionActions[0];
+  const notionAction =
+    notionActions.length > 1 ? mergeNotionActions(notionActions) : notionActions[0];
   const notionDestination = st.notionAgentPages?.[agentId] || st.settings.notionParentId;
   const lowRisk =
     !opts.proactive && st.settings.autonomousResearch
@@ -376,15 +377,13 @@ The user has been idle in this chat. Start a conversation only if you have a con
     });
   }
   const publishNotice =
-    notionActions.length > 1
-      ? "Only one Notion page can be auto-published per response; additional page requests were skipped."
-      : notionAction && !notionDestination && !auto.length
-        ? "Notion publishing was skipped because no destination is configured. Add an agent workspace page or default parent page in Settings."
-        : notionBlocked && !auto.length
-          ? notionBlocked
-          : notionAction && !shouldPublishNotion && !notionRejected && !auto.length
-            ? "Notion publishing was deferred until pending lookups or teammate handoffs are complete."
-            : "";
+    notionAction && !notionDestination && !auto.length
+      ? "Notion publishing was skipped because no destination is configured. Add an agent workspace page or default parent page in Settings."
+      : notionBlocked && !auto.length
+        ? notionBlocked
+        : notionAction && !shouldPublishNotion && !notionRejected && !auto.length
+          ? "Notion publishing was deferred until pending lookups or teammate handoffs are complete."
+          : "";
   const reply: Msg = {
     id: uid(),
     role: "assistant",
