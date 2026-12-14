@@ -5,7 +5,7 @@ const { ask, streamChat } = vi.hoisted(() => ({
   streamChat: vi.fn(),
 }));
 
-vi.mock("./runtime", () => ({ ask }));
+vi.mock("./runtime", () => ({ ask, registerTaskRunner: vi.fn() }));
 vi.mock("./llm", () => ({
   modelForAgent: () => "local-model",
   streamChat,
@@ -71,6 +71,17 @@ test("continues after an unsuccessful evaluation and completes only with exact e
   expect(ask).toHaveBeenCalledTimes(2);
   expect(getState().tasks[0]).toMatchObject({ status: "completed", done: true, attempts: 2 });
   expect(ask.mock.calls[0]?.[2]).toMatchObject({ taskExecution: true, from: "Task Manager" });
+  const chat = getState().chats.Cookie?.map((m) => m.content) ?? [];
+  expect(chat.some((c) => c.startsWith('Started working on "Research the topic"'))).toBe(true);
+  expect(chat.some((c) => c.startsWith('Finished "Research the topic"'))).toBe(true);
+  const events = getState().events.map((e) => e.message);
+  expect(events).toEqual(
+    expect.arrayContaining([
+      '"Research the topic" evaluating → completed',
+      expect.stringMatching(/"Research the topic" not passed: 0\/1/),
+      expect.stringMatching(/"Research the topic" passed: 1\/1/),
+    ]),
+  );
 });
 
 test("blocks at a newly requested approval instead of evaluating or completing", async () => {

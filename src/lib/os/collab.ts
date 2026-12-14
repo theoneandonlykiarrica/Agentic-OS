@@ -25,6 +25,8 @@ import { isRead, shouldAutoRunRead } from "./actions";
 import { execute } from "./executors";
 import { buildSkillContext } from "./skills";
 import { buildSharedConversationMemory } from "./memory";
+import { prepareNotionParams } from "./notion-deliverable";
+import { trace } from "./trace";
 
 const running = new Set<string>();
 const resumeRequested = new Set<string>();
@@ -56,12 +58,14 @@ function fallbackWorkPackage(agent: AgentId, statusRequest = false) {
   const workPackages: Partial<Record<AgentId, string>> = {
     Kelly:
       "Assess technical and product-claim accuracy, privacy, consent, accessibility, integration constraints, and adoption barriers relevant to the assignment.",
-    Stanley: "Research the relevant audiences and evidence quality; distinguish users, decision-makers, and payers where applicable, and flag unsupported claims.",
+    Stanley:
+      "Research the relevant audiences and evidence quality; distinguish users, decision-makers, and payers where applicable, and flag unsupported claims.",
     Keisha:
       "Identify relevant organizations, practical partnership or pilot routes, and useful alternatives or competitors related to the assignment.",
     Tyrone:
       "Develop practical communication, content, and audience-reach recommendations grounded in the assignment's evidence.",
-    Cookie: "Research the broader market and alternatives, then identify the most decision-relevant findings for the coordinator.",
+    Cookie:
+      "Research the broader market and alternatives, then identify the most decision-relevant findings for the coordinator.",
   };
   return (
     workPackages[agent] ??
@@ -284,15 +288,62 @@ If you are the coordinator, use this page as parentId for the final consolidated
     finalTurn &&
     !queued.some((action) => isRead(action.type));
   let notionResult = "";
-  if (shouldPublishNotion) {
-    if (cancelled.has(t.id)) throw new Error("Staff conversation was deleted.");
-    const r = await execute({
+  const alreadyPublished = t.messages.some((m) => /Created Notion page/.test(m.content));
+  if (shouldPublishNotion && alreadyPublished) {
+    notionResult = "Notion publishing was skipped because this huddle already published its page.";
+    trace({
+      kind: "notion",
       agent: me,
-      type: notionAction.type,
-      summary: notionAction.summary,
-      params: { ...notionAction.params, parentId: notionDestination },
+      threadId: t.id,
+      message: `Skipped: ${notionAction.summary}`,
+      detail: "Huddle already published a page.",
     });
-    notionResult = `[tool result] ${notionAction.summary} (notion_create_page)${r.ok ? "" : " FAILED"}:\n${r.result}`;
+  } else if (shouldPublishNotion) {
+    if (cancelled.has(t.id)) throw new Error("Staff conversation was deleted.");
+    // Thin body: fall back to the coordinator's write-up, then to the teammates' reported findings.
+    const findings = t.messages
+      .filter((m) => m.from !== "you")
+      .map((m) => `${nameOf(m.from)}: ${m.content}`)
+      .join("\n\n");
+    const fromReply = prepareNotionParams(notionAction.params, p.text);
+    const prepared = fromReply.ok ? fromReply : prepareNotionParams(notionAction.params, findings);
+    if (!prepared.ok) {
+      notionResult = `[tool result] ${notionAction.summary} (notion_create_page) FAILED:\n${prepared.reason}`;
+      trace({
+        kind: "notion",
+        agent: me,
+        threadId: t.id,
+        message: `Rejected thin page body: ${notionAction.summary}`,
+        detail: prepared.reason,
+      });
+    } else {
+      const r = await execute({
+        agent: me,
+        type: notionAction.type,
+        summary: notionAction.summary,
+        params: { ...prepared.params, parentId: notionDestination },
+      });
+      notionResult = `[tool result] ${notionAction.summary} (notion_create_page)${r.ok ? "" : " FAILED"}:\n${r.result}`;
+      trace({
+        kind: "notion",
+        agent: me,
+        threadId: t.id,
+        message: r.ok
+          ? `Published "${String(prepared.params["title"] || notionAction.summary)}" from huddle "${t.title}"${prepared.repaired ? " (body filled from findings)" : ""}`
+          : `Failed: ${notionAction.summary}`,
+        detail: r.result,
+      });
+    }
+  } else if (notionAction) {
+    trace({
+      kind: "notion",
+      agent: me,
+      threadId: t.id,
+      message: `Skipped: ${notionAction.summary}`,
+      detail: !notionDestination
+        ? "No Notion destination configured."
+        : "Not the coordinator's final turn, or lookups pending.",
+    });
   }
   if (cancelled.has(t.id)) throw new Error("Staff conversation was deleted.");
   const publicationNotice =

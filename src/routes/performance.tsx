@@ -1,7 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
-import { FlaskConical, Loader2, Trash2 } from "lucide-react";
-import { useStore, type EvalRun } from "@/lib/os/store";
+import { Activity, Download, FlaskConical, Loader2, Trash2 } from "lucide-react";
+import { useStore, type EvalRun, type TraceEvent } from "@/lib/os/store";
+import { clearTrace, exportTrace, traceCounts } from "@/lib/os/trace";
 import { approvalRate, clearMetrics, summarize, type Summary } from "@/lib/os/metrics";
 import { agentName, CASES, runEvals, runScore } from "@/lib/os/evals";
 import { AGENTS, type AgentId } from "@/lib/os/agents";
@@ -80,6 +81,8 @@ function Performance() {
       <Table title="By agent" rows={byAgent} name={agentName} />
       {byTool.length > 0 && <Table title="By tool" rows={byTool} name={(k) => k} />}
 
+      <ActivityLog />
+
       <Evals runs={runs} />
 
       {metrics.length > 0 && (
@@ -88,6 +91,127 @@ function Performance() {
         </Button>
       )}
     </div>
+  );
+}
+
+const EVENT_KIND: Record<TraceEvent["kind"], string> = {
+  task: "Task",
+  eval: "Check",
+  notion: "Notion",
+  continue: "Nudge",
+  tool: "Tool",
+  handoff: "Handoff",
+  error: "Error",
+};
+
+function ActivityLog() {
+  const events = useStore((s) => s.events ?? []);
+  const [kind, setKind] = useState<TraceEvent["kind"] | "">("");
+  const [agent, setAgent] = useState("");
+  const counts = traceCounts(events);
+  const shown = events
+    .filter((e) => (!kind || e.kind === kind) && (!agent || e.agent === agent))
+    .slice(0, 150);
+  const download = () => {
+    const url = URL.createObjectURL(new Blob([exportTrace()], { type: "application/json" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `agentic-os-activity-${new Date().toISOString().slice(0, 19)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+  return (
+    <section className="glass space-y-4 rounded-3xl p-5">
+      <h2 className="flex items-center gap-2 text-lg font-semibold">
+        <Activity className="h-5 w-5" /> Agent activity
+      </h2>
+      <p className="text-sm text-muted-foreground">
+        What agents decided in the background: task status changes, step checks, nudges when an
+        agent stalled, and every Notion page published, rejected or skipped.
+      </p>
+      <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <Stat label="Notion published" value={String(counts.notionPublished)} />
+        <Stat label="Notion rejected" value={String(counts.notionRejected)} />
+        <Stat label="Notion skipped" value={String(counts.notionSkipped)} />
+        <Stat label="Tasks completed" value={String(counts.tasksCompleted)} />
+        <Stat label="Tasks failed/blocked" value={String(counts.tasksFailed)} />
+        <Stat label="Nudges" value={String(counts.nudges)} />
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          aria-label="Event type"
+          className="rounded-full border bg-background px-3 py-2 text-sm"
+          value={kind}
+          onChange={(e) => setKind(e.target.value as TraceEvent["kind"] | "")}
+        >
+          <option value="">All events</option>
+          {Object.entries(EVENT_KIND).map(([k, label]) => (
+            <option key={k} value={k}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Agent"
+          className="rounded-full border bg-background px-3 py-2 text-sm"
+          value={agent}
+          onChange={(e) => setAgent(e.target.value)}
+        >
+          <option value="">All agents</option>
+          {AGENTS.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name}
+            </option>
+          ))}
+        </select>
+        {events.length > 0 && (
+          <>
+            <Button variant="outline" className="rounded-full" onClick={download}>
+              <Download className="h-4 w-4" /> Download
+            </Button>
+            <Button variant="outline" className="rounded-full" onClick={clearTrace}>
+              <Trash2 className="h-4 w-4" /> Clear activity
+            </Button>
+          </>
+        )}
+      </div>
+      {shown.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No activity recorded yet.</p>
+      ) : (
+        <ul className="max-h-[32rem] space-y-1 overflow-auto text-sm">
+          {shown.map((e) => (
+            <li key={e.id} className="rounded-xl border border-border px-3 py-2">
+              <details>
+                <summary className="flex cursor-pointer flex-wrap items-baseline gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    {new Date(e.at).toLocaleTimeString()}
+                  </span>
+                  <span
+                    className={
+                      e.kind === "error" ||
+                      /^(Rejected|Failed)|→ (failed|blocked)|not passed/.test(e.message)
+                        ? "text-xs font-semibold text-destructive"
+                        : "text-xs font-semibold"
+                    }
+                  >
+                    {EVENT_KIND[e.kind] ?? e.kind}
+                  </span>
+                  {e.agent && (
+                    <span className="text-xs text-muted-foreground">{agentName(e.agent)}</span>
+                  )}
+                  <span className="flex-1">{e.message}</span>
+                </summary>
+                {e.detail && (
+                  <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded-xl bg-muted p-2 text-xs">
+                    {e.detail}
+                  </pre>
+                )}
+              </details>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 

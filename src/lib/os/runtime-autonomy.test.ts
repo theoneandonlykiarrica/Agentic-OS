@@ -14,7 +14,7 @@ vi.mock("./executors", () => ({ execute }));
 vi.mock("./collab", () => ({ startThread }));
 
 import { ask } from "./runtime";
-import { getState, setState } from "./store";
+import { getState, setState, type Task } from "./store";
 
 const originalState = structuredClone(getState());
 
@@ -35,7 +35,7 @@ test("public research runs automatically and Notion publishing waits until resea
       'I will research this first.\n```action\n{"type":"web_search","summary":"Search caregiving apps","params":{"query":"caregiving coordination app research"}}\n```\n```action\n{"type":"notion_create_page","summary":"Publish research","params":{"title":"Research","body":"Draft"}}\n```',
     )
     .mockResolvedValueOnce(
-      'The research is ready.\n```action\n{"type":"notion_create_page","summary":"Publish final report","params":{"title":"Porchlight research","body":"Sources and findings"}}\n```',
+      'The research is ready.\n```action\n{"type":"notion_create_page","summary":"Publish final report","params":{"title":"Porchlight research","body":"Findings: CareZone, Caring Village and Lotsa Helping Hands lead caregiver coordination. CareZone focuses on medication lists, Caring Village on shared calendars and Lotsa on volunteer scheduling. Sources: https://example.com/research and https://example.com/reviews."}}\n```',
     );
   execute
     .mockResolvedValueOnce({ ok: true, result: "Source: https://example.com/research" })
@@ -89,7 +89,7 @@ test("autonomous publishing uses only a configured Notion destination", async ()
     settings: { ...state.settings, notionParentId: "" },
   }));
   streamChat.mockResolvedValueOnce(
-    'Here is the page.\n```action\n{"type":"notion_create_page","summary":"Create report","params":{"parentId":"model-selected-page","title":"Report","body":"Findings"}}\n```',
+    'Here is the page.\n```action\n{"type":"notion_create_page","summary":"Create report","params":{"parentId":"model-selected-page","title":"Report","body":"Findings: CareZone, Caring Village and Lotsa Helping Hands lead caregiver coordination. CareZone focuses on medication lists, Caring Village on shared calendars and Lotsa on volunteer scheduling. Sources: https://example.com/research and https://example.com/reviews."}}\n```',
   );
 
   const reply = await ask("Cookie", "Create a Notion report.");
@@ -149,9 +149,103 @@ test("actionable plans create a parent task and dependency-ordered subtasks", as
     title: "Compare two care tools",
     status: "queued",
     executionEnabled: true,
-    acceptanceCriteria: ["A comparison with sourced findings is available", "Produce the requested deliverable: A concise comparison"],
+    acceptanceCriteria: [
+      "A comparison with sourced findings is available",
+      "Produce the requested deliverable: A concise comparison",
+    ],
     constraints: ["Use public sources only"],
     deliverable: "A concise comparison",
   });
   expect(children[1]?.dependsOn).toEqual([children[0]?.id]);
+});
+
+const REPORT =
+  "CareZone, Caring Village and Lotsa Helping Hands lead caregiver coordination. CareZone focuses on medication lists, Caring Village on shared calendars and Lotsa on volunteer scheduling. Sources: https://example.com/a and https://example.com/b.";
+const notionBlock = (body: string) =>
+  `\`\`\`action\n${JSON.stringify({ type: "notion_create_page", summary: "Publish report", params: { title: "Apps", body } })}\n\`\`\``;
+
+test("a placeholder Notion body is rejected, the agent is asked for the full report, and one page is published", async () => {
+  streamChat
+    .mockResolvedValueOnce(`Done.\n${notionBlock("This page will contain a report.")}`)
+    .mockResolvedValueOnce(`Here is the full report.\n${notionBlock(REPORT)}`);
+  execute.mockResolvedValueOnce({ ok: true, result: "Created Notion page https://notion.so/p1." });
+
+  const reply = await ask("Cookie", "Research caregiver apps and publish a Notion report.");
+
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(execute.mock.calls[0]?.[0].params.body).toBe(REPORT);
+  expect(streamChat.mock.calls[1]?.[0].history.at(-1).content).toContain("Notion page NOT created");
+  expect(reply.content).toContain("https://notion.so/p1");
+  const kinds = getState().events.map((e) => `${e.kind}:${e.message.split(" ")[0]}`);
+  expect(kinds).toEqual(
+    expect.arrayContaining(["notion:Rejected", "continue:Asked", "notion:Published"]),
+  );
+});
+
+test("a reply that promises a lookup without an action block gets one continuation nudge", async () => {
+  streamChat
+    .mockResolvedValueOnce(
+      'Searching.\n```action\n{"type":"web_search","summary":"Search apps","params":{"query":"caregiver apps"}}\n```',
+    )
+    .mockResolvedValueOnce("Let me perform a web search for each app.")
+    .mockResolvedValueOnce(REPORT);
+  execute.mockResolvedValueOnce({ ok: true, result: "Results: CareZone, Lotsa" });
+
+  const reply = await ask("Cookie", "Compare caregiver apps.");
+
+  expect(streamChat).toHaveBeenCalledTimes(3);
+  expect(streamChat.mock.calls[2]?.[0].history.at(-1).content).toContain(
+    "did not emit an action block",
+  );
+  expect(reply.content).toBe(REPORT);
+  expect(getState().events.some((e) => e.kind === "continue")).toBe(true);
+});
+
+test("intermediate task steps cannot publish to Notion and the assignment survives tool hops", async () => {
+  const parent: Task = {
+    id: "p",
+    title: "Goal",
+    agent: "Cookie",
+    done: false,
+    status: "executing",
+    acceptanceCriteria: ["x"],
+    at: 1,
+  };
+  const step1: Task = {
+    id: "s1",
+    title: "Step 1",
+    agent: "Cookie",
+    done: false,
+    status: "executing",
+    parentId: "p",
+    acceptanceCriteria: ["x"],
+    at: 2,
+  };
+  const step2: Task = { ...step1, id: "s2", title: "Step 2", status: "queued", at: 3 };
+  setState((s) => ({ ...s, tasks: [parent, step1, step2] }));
+  streamChat
+    .mockResolvedValueOnce(
+      'Searching.\n```action\n{"type":"web_search","summary":"Search apps","params":{"query":"caregiver apps"}}\n```',
+    )
+    .mockResolvedValueOnce(`${REPORT}\n${notionBlock(REPORT)}`);
+  execute.mockResolvedValueOnce({ ok: true, result: "Results: CareZone, Lotsa" });
+  const transcript: string[] = [];
+
+  const reply = await ask("Cookie", "ASSIGNMENT: step 1", {
+    from: "Task Manager",
+    taskExecution: true,
+    taskId: "s1",
+    transcript,
+  });
+
+  expect(execute.mock.calls.map(([a]) => a.type)).toEqual(["web_search"]);
+  expect(reply.content).toContain("reserved for the final step");
+  const secondHistory = streamChat.mock.calls[1]?.[0].history.map(
+    (m: { content: string }) => m.content,
+  );
+  expect(secondHistory.some((c: string) => c.includes("ASSIGNMENT: step 1"))).toBe(true);
+  expect(transcript.join("\n")).toContain("Results: CareZone, Lotsa");
+  expect(
+    getState().events.some((e) => e.kind === "notion" && e.message.startsWith("Skipped")),
+  ).toBe(true);
 });

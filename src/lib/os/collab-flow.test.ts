@@ -79,7 +79,7 @@ test("a missing handoff triggers an automatic work assignment and finalization r
     .mockResolvedValueOnce("The product needs clear consent and privacy boundaries.")
     .mockResolvedValueOnce("I have the findings and will prepare the report.")
     .mockResolvedValueOnce(
-      'The report is ready.\n```action\n{"type":"notion_create_page","summary":"Publish final report","params":{"title":"Porchlight report","body":"Verified findings"}}\n```\n[DONE]',
+      'The report is ready.\n```action\n{"type":"notion_create_page","summary":"Publish final report","params":{"title":"Porchlight report","body":"Findings: CareZone, Caring Village and Lotsa Helping Hands lead caregiver coordination. CareZone focuses on medication lists, Caring Village on shared calendars and Lotsa on volunteer scheduling. Sources: https://example.com/research and https://example.com/reviews."}}\n```\n[DONE]',
     );
   execute.mockResolvedValueOnce({ ok: true, result: "Notion page created." });
 
@@ -197,7 +197,7 @@ test("a resumed huddle prioritizes a worker the user explicitly asked to revisit
     .mockResolvedValueOnce("I will finish after the remaining teammate reports.")
     .mockResolvedValueOnce("The final research package is complete.")
     .mockResolvedValueOnce(
-      'The report is ready.\n```action\n{"type":"notion_create_page","summary":"Publish final report","params":{"title":"Porchlight report","body":"Verified findings"}}\n```\n[DONE]',
+      'The report is ready.\n```action\n{"type":"notion_create_page","summary":"Publish final report","params":{"title":"Porchlight report","body":"Findings: CareZone, Caring Village and Lotsa Helping Hands lead caregiver coordination. CareZone focuses on medication lists, Caring Village on shared calendars and Lotsa on volunteer scheduling. Sources: https://example.com/research and https://example.com/reviews."}}\n```\n[DONE]',
     );
   execute.mockResolvedValueOnce({ ok: true, result: "Notion page created." });
 

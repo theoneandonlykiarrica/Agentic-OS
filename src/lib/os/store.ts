@@ -68,6 +68,17 @@ export interface Metric {
   model?: string;
   at: number;
 }
+// One workflow decision in the local activity trace (see trace.ts).
+export interface TraceEvent {
+  id: string;
+  at: number;
+  kind: "task" | "eval" | "notion" | "continue" | "tool" | "handoff" | "error";
+  agent?: string | undefined;
+  message: string;
+  detail?: string | undefined;
+  taskId?: string | undefined;
+  threadId?: string | undefined;
+}
 export interface EvalRun {
   id: string;
   model: string;
@@ -153,6 +164,7 @@ export interface Task {
   error?: string;
   attempts?: number;
   completedAt?: number;
+  deliverableUrl?: string;
   at: number;
 }
 export type TaskStatus =
@@ -215,6 +227,7 @@ export interface State {
   log: LogEntry[];
   threads: Thread[];
   metrics: Metric[];
+  events: TraceEvent[];
   evalRuns: EvalRun[];
   docs: DocMeta[];
   notes: Note[];
@@ -261,6 +274,7 @@ const initial: State = {
   log: [],
   threads: [],
   metrics: [],
+  events: [],
   evalRuns: [],
   docs: [],
   notes: [],
@@ -448,6 +462,7 @@ function normalizeImport(raw: unknown): State {
     "log",
     "threads",
     "metrics",
+    "events",
     "evalRuns",
     "docs",
     "notes",
@@ -479,7 +494,8 @@ function normalizeImport(raw: unknown): State {
       !isRecord(settings["agentModels"]) ||
       !Object.entries(settings["agentModels"]).every(
         ([agent, model]) =>
-          ["Kelly", "Stanley", "Keisha", "Cookie", "Tyrone"].includes(agent) && typeof model === "string",
+          ["Kelly", "Stanley", "Keisha", "Cookie", "Tyrone"].includes(agent) &&
+          typeof model === "string",
       )
     )
       throw new Error("Invalid backup field: settings.agentModels");
@@ -752,6 +768,14 @@ function normalizeImport(raw: unknown): State {
     log: log as LogEntry[],
     threads: threads as Thread[],
     metrics: metrics as Metric[],
+    events: (Array.isArray(raw["events"]) ? raw["events"] : []).filter(
+      (item): item is TraceEvent =>
+        isRecord(item) &&
+        hasString(item, "id") &&
+        hasString(item, "kind") &&
+        hasString(item, "message") &&
+        hasNumber(item, "at"),
+    ),
     evalRuns: evalRuns as EvalRun[],
     docs: docs as DocMeta[],
     notes: notes as Note[],

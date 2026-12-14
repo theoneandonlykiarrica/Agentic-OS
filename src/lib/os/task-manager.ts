@@ -1,7 +1,8 @@
-import { ask } from "./runtime";
+import { ask, registerTaskRunner } from "./runtime";
+import { trace } from "./trace";
 import { modelForAgent, streamChat } from "./llm";
 import { routeIntent } from "./router-intent";
-import { getState, setState, type Task, type TaskStatus } from "./store";
+import { getState, setState, uid, type Task, type TaskStatus } from "./store";
 import { parseTaskEvaluation, taskCanRun, transitionTask } from "./task-core";
 
 const MAX_ATTEMPTS = 3;
@@ -17,6 +18,7 @@ function updateTask(taskId: string, patch: Partial<Task>) {
 }
 
 function moveTask(taskId: string, status: TaskStatus, patch: Partial<Task> = {}) {
+  const before = getTask(taskId);
   setState((state) => ({
     ...state,
     tasks: state.tasks.map((task) => {
@@ -24,6 +26,39 @@ function moveTask(taskId: string, status: TaskStatus, patch: Partial<Task> = {})
       return transitionTask(task, status, patch) ?? task;
     }),
   }));
+  const after = getTask(taskId);
+  if (before && after && before.status !== after.status)
+    trace({
+      kind: "task",
+      agent: taskAgent(after),
+      taskId,
+      message: `"${after.title}" ${before.status} → ${after.status}`,
+      detail: patch.error || patch.progress,
+    });
+}
+
+/** Posts background task progress into the agent's chat so the work is visible. */
+function postUpdate(task: Task, content: string) {
+  const agent = taskAgent(task);
+  setState((state) => ({
+    ...state,
+    chats: {
+      ...state.chats,
+      [agent]: [
+        ...(state.chats[agent] ?? []),
+        { id: uid(), role: "assistant", content, at: Date.now() },
+      ],
+    },
+  }));
+}
+
+function stepPosition(task: Task) {
+  if (!task.parentId) return undefined;
+  const parent = getTask(task.parentId);
+  const steps = getState()
+    .tasks.filter((t) => t.parentId === task.parentId)
+    .sort((a, b) => a.at - b.at);
+  return { parent, index: steps.findIndex((t) => t.id === task.id) + 1, total: steps.length };
 }
 
 function getTask(taskId: string) {
@@ -39,13 +74,22 @@ function taskAgent(task: Task) {
 }
 
 function assignmentPrompt(task: Task, attempt: number, feedback: string, context: string) {
+  const step = stepPosition(task);
+  const finalStage = !step || step.index === step.total;
   return [
+    step
+      ? `This is step ${step.index} of ${step.total} toward the overall goal: ${step.parent?.objective || step.parent?.title || "the assignment"}. Do only this step now.`
+      : "",
     `Task objective: ${task.objective || task.title}`,
     task.constraints?.length ? `Constraints:\n- ${task.constraints.join("\n- ")}` : "",
     task.deliverable ? `Expected deliverable: ${task.deliverable}` : "",
     `Acceptance criteria:\n- ${(task.acceptanceCriteria ?? []).join("\n- ")}`,
-    context ? `Verified work already completed by subtasks:\n${context}` : "",
+    context ? `Work completed so far:\n${context.slice(-12_000)}` : "",
     attempt > 1 ? `Evaluator feedback from the previous attempt:\n${feedback}` : "",
+    finalStage
+      ? "If the deliverable is a Notion page, publish it exactly once with notion_create_page and put the complete report (all findings, details and source links) in params.body. Do not use placeholder text or image URLs you have not verified."
+      : "Do not publish to Notion or produce the final deliverable in this step. Write this step's findings in full in your reply so the next step can use them.",
+    "If you need information, emit the action block now instead of saying you will look it up.",
     "Work on the assignment now. Follow the existing approval process for any action that requires approval. Report concrete results and evidence for each acceptance criterion. Do not claim completion without evidence.",
   ]
     .filter(Boolean)
@@ -60,7 +104,7 @@ async function evaluate(task: Task, work: string) {
     url: state.settings.ollamaUrl,
     model: modelForAgent(state.settings, agent),
     system:
-      'You are an independent acceptance evaluator. Evaluate only the supplied work against the exact criteria. A claim that something is done is not evidence. For each criterion, quote a short exact substring from the supplied work as evidence; if none supports it, mark it false. Do not invent evidence. Return only JSON with shape {"decision":"complete"|"continue"|"blocked","checks":[{"criterion":"exact criterion","pass":true|false,"evidence":"exact quote or empty"}],"feedback":"specific next action or blocker"}. Use complete only when every criterion has direct evidence.',
+      'You are an independent acceptance evaluator. Evaluate only the supplied work against the exact criteria. A claim that something is done is not evidence. Return exactly one check per supplied criterion, in the same order, copying the criterion text exactly; do not add criteria of your own. For each criterion, quote a short exact substring from the supplied work as evidence; if none supports it, mark it false. Do not invent evidence. Return only JSON with shape {"decision":"complete"|"continue"|"blocked","checks":[{"criterion":"exact criterion","pass":true|false,"evidence":"exact quote or empty"}],"feedback":"specific next action or blocker"}. Use complete only when every criterion has direct evidence.',
     history: [
       {
         role: "user",
@@ -74,13 +118,33 @@ async function evaluate(task: Task, work: string) {
     onToken: () => {},
     track: { kind: "eval", agent, label: "Task acceptance" },
   });
-  return parseTaskEvaluation(raw, criteria, work);
+  const result = parseTaskEvaluation(raw, criteria, work);
+  trace({
+    kind: "eval",
+    agent,
+    taskId: task.id,
+    message: result
+      ? `"${task.title}" ${result.passed ? "passed" : "not passed"}: ${result.checks.filter((c) => c.pass).length}/${criteria.length} criteria with evidence (evaluator: ${result.decision})`
+      : `"${task.title}" evaluator returned invalid JSON`,
+    detail: result
+      ? [
+          result.feedback,
+          ...result.checks.map(
+            (c) => `${c.pass ? "✓" : "✗"} ${c.criterion}${c.evidence ? ` — "${c.evidence}"` : ""}`,
+          ),
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : raw.slice(0, 1000),
+  });
+  return result;
 }
 
 async function continueUntilTerminal(
   task: Task,
   initialWork: string,
   initialFeedback = "",
+  priorContext = "",
 ): Promise<TaskStatus> {
   const taskId = task.id;
   const startingAttempts = task.attempts ?? 0;
@@ -103,12 +167,18 @@ async function continueUntilTerminal(
 
     const approvalIds = new Set(getState().approvals.map((approval) => approval.id));
     const controller = taskControllers.get(taskId);
-    const response = await ask(taskAgent(task), assignmentPrompt(task, attempt, feedback, work), {
-      from: "Task Manager",
-      taskExecution: true,
-      taskId,
-      ...(controller ? { signal: controller.signal } : {}),
-    });
+    const transcript: string[] = [];
+    const response = await ask(
+      taskAgent(task),
+      assignmentPrompt(task, attempt, feedback, [priorContext, work].filter(Boolean).join("\n\n")),
+      {
+        from: "Task Manager",
+        taskExecution: true,
+        taskId,
+        transcript,
+        ...(controller ? { signal: controller.signal } : {}),
+      },
+    );
     if (isCancelled(taskId)) return "cancelled";
     if (/I can't reach your local model at/i.test(response.content)) {
       moveTask(taskId, "failed", {
@@ -119,7 +189,10 @@ async function continueUntilTerminal(
       return "failed";
     }
 
-    work = [work, response.content].filter(Boolean).join("\n\n");
+    // Include tool results from every hop, not just the final reply, so evidence isn't lost.
+    work = [work, transcript.length ? transcript.join("\n\n") : response.content]
+      .filter(Boolean)
+      .join("\n\n");
     const pending = getState().approvals.filter(
       (approval) => !approvalIds.has(approval.id) && approval.status === "pending",
     );
@@ -185,7 +258,7 @@ async function continueUntilTerminal(
   return "failed";
 }
 
-async function runLeaf(task: Task, context = ""): Promise<TaskStatus> {
+async function runLeaf(task: Task, priorContext = ""): Promise<TaskStatus> {
   if (!task.acceptanceCriteria?.length) {
     moveTask(task.id, "blocked", {
       error: "Add explicit acceptance criteria before execution.",
@@ -199,7 +272,7 @@ async function runLeaf(task: Task, context = ""): Promise<TaskStatus> {
   const latest = getTask(task.id);
   if (latest?.status === "planning")
     moveTask(task.id, "executing", { progress: "Executing the assignment." });
-  return continueUntilTerminal(task, task.result ?? context, context);
+  return continueUntilTerminal(task, task.result ?? "", "", priorContext);
 }
 
 async function runParent(task: Task): Promise<TaskStatus> {
@@ -212,7 +285,9 @@ async function runParent(task: Task): Promise<TaskStatus> {
   }
   moveTask(task.id, "planning", { progress: "Preparing the assigned work and subtasks." });
   if (isCancelled(task.id)) return "cancelled";
-  moveTask(task.id, "executing", { progress: "Subtasks created and assigned; delegated tasks executing." });
+  moveTask(task.id, "executing", {
+    progress: "Subtasks created and assigned; delegated tasks executing.",
+  });
 
   const allChildren = () =>
     getState()
@@ -242,7 +317,11 @@ async function runParent(task: Task): Promise<TaskStatus> {
       ready.map(async (child) => {
         if (controller) taskControllers.set(child.id, controller);
         try {
-          return await runLeaf(child);
+          const earlier = allChildren()
+            .filter((c) => c.status === "completed" && c.id !== child.id)
+            .map((c) => `Step: ${c.title}\n${(c.result ?? "").slice(-4_000)}`)
+            .join("\n\n");
+          return await runLeaf(child, earlier);
         } finally {
           if (controller) taskControllers.delete(child.id);
         }
@@ -259,6 +338,11 @@ async function runParent(task: Task): Promise<TaskStatus> {
         return result === "failed" ? "failed" : "blocked";
       }
       updateTask(task.id, { progress: `Delegated result received: ${child.title}` });
+      const done = allChildren();
+      postUpdate(
+        task,
+        `Step ${done.findIndex((c) => c.id === child.id) + 1}/${done.length} done for "${task.title}": ${child.title}`,
+      );
     }
   }
 
@@ -347,8 +431,12 @@ export async function runTask(taskId: string): Promise<TaskStatus> {
   cancelledTasks.delete(taskId);
   const controller = new AbortController();
   taskControllers.set(taskId, controller);
+  const steps = getState().tasks.filter((item) => item.parentId === taskId).length;
+  postUpdate(task, `Started working on "${task.title}"${steps ? ` (${steps} steps)` : ""}.`);
   try {
-    return await runTaskInternal(task);
+    const status = await runTaskInternal(task);
+    reportOutcome(taskId, status);
+    return status;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const current = getTask(taskId);
@@ -365,6 +453,34 @@ export async function runTask(taskId: string): Promise<TaskStatus> {
     for (const [id, activeController] of taskControllers) {
       if (activeController === controller) taskControllers.delete(id);
     }
+  }
+}
+
+function reportOutcome(taskId: string, status: TaskStatus) {
+  const task = getTask(taskId);
+  if (!task || status === "cancelled") return;
+  if (status === "completed") {
+    const finalReply = (task.result ?? "")
+      .split("\n\n")
+      .filter((p) => !p.startsWith("[tool result]"));
+    const excerpt = finalReply.join("\n\n").slice(-1_500);
+    postUpdate(
+      task,
+      [
+        `Finished "${task.title}".`,
+        task.deliverableUrl && task.deliverableUrl !== "published"
+          ? `Notion page: ${task.deliverableUrl}`
+          : "",
+        excerpt,
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+    );
+  } else if (status === "failed" || status === "blocked") {
+    postUpdate(
+      task,
+      `"${task.title}" is ${status}: ${task.error || task.progress || "no details"}. Open Tasks to retry or unblock it.`,
+    );
   }
 }
 
@@ -408,3 +524,5 @@ export async function retryTask(taskId: string): Promise<TaskStatus> {
   }
   return runTask(taskId);
 }
+
+registerTaskRunner(runTask);

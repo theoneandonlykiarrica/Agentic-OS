@@ -21,13 +21,32 @@ import { record, timed } from "./metrics";
 import { buildSkillContext } from "./skills";
 import { isEmailReadRequest, recentEmailQuery } from "./email-workflow";
 import { buildSharedConversationMemory } from "./memory";
+import { trace } from "./trace";
+import { notionUrlFrom, prepareNotionParams } from "./notion-deliverable";
+import { CONTINUE_NUDGE, needsContinuation } from "./continuation";
 
-const timedExecute = (a: Parameters<typeof execute>[0]) =>
-  timed(
+const timedExecute = async (a: Parameters<typeof execute>[0]) => {
+  const r = await timed(
     { kind: "tool", agent: a.agent, label: a.type },
     () => execute(a),
     (r) => r.ok,
   );
+  if (!r.ok)
+    trace({
+      kind: "tool",
+      agent: a.agent,
+      message: `${a.type} failed: ${a.summary}`,
+      detail: r.result,
+    });
+  return r;
+};
+
+// task-manager registers its runner here so a new plan starts immediately instead of
+// waiting for the 20-second scheduler tick (avoids an import cycle).
+let taskRunner: ((taskId: string) => unknown) | undefined;
+export function registerTaskRunner(run: (taskId: string) => unknown) {
+  taskRunner = run;
+}
 
 function addEmailReadResult(agent: AgentId, result: { ok: boolean; result: string }) {
   const reply: Msg = {
@@ -71,6 +90,11 @@ type AskOptions = {
   taskExecution?: boolean;
   taskId?: string;
   signal?: AbortSignal;
+  /** Task execution keeps its own turn history so the assignment survives tool-result hops. */
+  scratch?: { role: "user" | "assistant"; content: string }[];
+  /** Collects every tool result and reply produced while answering (used as task evidence). */
+  transcript?: string[];
+  nudges?: number;
 };
 
 export async function ask(agentId: AgentId, text: string, opts: AskOptions = {}): Promise<Msg> {
@@ -102,7 +126,10 @@ async function askInner(agentId: AgentId, text: string, opts: AskOptions = {}): 
     content: opts.from ? `[from ${opts.from}] ${request}` : request,
     at: Date.now(),
   };
-  const history = [...(st.chats[agentId] ?? []), userMsg].slice(-30);
+  const history = opts.taskExecution
+    ? [...(st.chats[agentId] ?? []).slice(-10), ...(opts.scratch ?? []), userMsg].slice(-30)
+    : [...(st.chats[agentId] ?? []), userMsg].slice(-30);
+  if (text.startsWith(TOOL_PREFIX)) opts.transcript?.push(text);
   const conversationMemory = buildSharedConversationMemory(st, agentId, text);
   const sys =
     buildSystemPrompt(
@@ -192,6 +219,12 @@ The user has been idle in this chat. Start a conversation only if you have a con
       track: { kind: "chat", agent: agentId, label: "Reply" },
     });
   } catch (e) {
+    trace({
+      kind: "error",
+      agent: agentId,
+      message: `Local model unreachable (${model})`,
+      detail: (e as Error).message,
+    });
     raw = `I can't reach your local model at **${st.settings.ollamaUrl}** (${(e as Error).message}).\n\nStart it with \`ollama serve\` and \`ollama pull ${model}\`, then check **Settings**.`;
   }
   const parsed = parseBlocks(raw);
@@ -201,8 +234,11 @@ The user has been idle in this chat. Start a conversation only if you have a con
       (!opts.proactive || a.type === "web_search" || a.type === "read_url"),
   );
   const depth = opts.depth ?? 0;
+  // A new plan becomes a task that does the research itself; don't also run this turn's lookups.
+  const plansWillRun =
+    !opts.proactive && !opts.taskExecution && parsed.plans.length > 0 && !!taskRunner;
   const auto =
-    depth < 3
+    depth < 3 && !plansWillRun
       ? allowed.filter(
           (a) =>
             opts.proactive ||
@@ -219,21 +255,82 @@ The user has been idle in this chat. Start a conversation only if you have a con
     ? []
     : allowed.filter((a) => !auto.includes(a) && !notionActions.includes(a));
   const unresolvedRead = queued.some((a) => isRead(a.type));
+  const task = opts.taskId ? st.tasks.find((t) => t.id === opts.taskId) : undefined;
+  const rootTask = task?.parentId ? st.tasks.find((t) => t.id === task.parentId) : task;
+  const lastStep = task?.parentId
+    ? st.tasks
+        .filter((t) => t.parentId === task.parentId)
+        .sort((a, b) => a.at - b.at)
+        .at(-1)
+    : undefined;
+  const notionBlocked = !notionAction
+    ? ""
+    : plansWillRun
+      ? "Notion publishing will happen once, when the planned task reaches its final step."
+      : task?.parentId && lastStep?.id !== task.id
+        ? "Notion publishing is reserved for the final step of this task. Write this step's findings in your reply instead."
+        : rootTask?.deliverableUrl
+          ? `This task's Notion page was already published (${rootTask.deliverableUrl}). Do not publish it again.`
+          : "";
   const shouldPublishNotion =
     !!notionAction &&
     !!notionDestination &&
+    !notionBlocked &&
     !auto.length &&
     !unresolvedRead &&
     parsed.handoffs.length === 0;
   let notionResult = "";
+  let notionRejected = false;
   if (shouldPublishNotion) {
-    const r = await timedExecute({
+    const prepared = prepareNotionParams(notionAction.params, parsed.text);
+    if (!prepared.ok) {
+      notionRejected = true;
+      notionResult = `${TOOL_PREFIX} ${notionAction.summary} (notion_create_page) FAILED:\n${prepared.reason}`;
+      trace({
+        kind: "notion",
+        agent: agentId,
+        taskId: opts.taskId,
+        message: `Rejected thin page body: ${notionAction.summary}`,
+        detail: prepared.reason,
+      });
+    } else {
+      const r = await timedExecute({
+        agent: agentId,
+        type: notionAction.type,
+        summary: notionAction.summary,
+        params: { ...prepared.params, parentId: notionDestination },
+      });
+      notionResult = `${TOOL_PREFIX} ${notionAction.summary} (notion_create_page)${r.ok ? "" : " FAILED"}:\n${r.result}`;
+      const url = r.ok ? notionUrlFrom(r.result) : undefined;
+      if (r.ok && rootTask)
+        setState((s) => ({
+          ...s,
+          tasks: s.tasks.map((t) =>
+            t.id === rootTask.id ? { ...t, deliverableUrl: url ?? "published" } : t,
+          ),
+        }));
+      trace({
+        kind: "notion",
+        agent: agentId,
+        taskId: opts.taskId,
+        message: r.ok
+          ? `Published "${String(prepared.params["title"] || notionAction.summary)}"${prepared.repaired ? " (body filled from the agent's findings)" : ""}`
+          : `Failed: ${notionAction.summary}`,
+        detail: r.result,
+      });
+    }
+  } else if (notionAction && !auto.length) {
+    trace({
+      kind: "notion",
       agent: agentId,
-      type: notionAction.type,
-      summary: notionAction.summary,
-      params: { ...notionAction.params, parentId: notionDestination },
+      taskId: opts.taskId,
+      message: `Skipped: ${notionAction.summary}`,
+      detail:
+        notionBlocked ||
+        (!notionDestination
+          ? "No Notion destination configured."
+          : "Waiting for lookups or handoffs."),
     });
-    notionResult = `${TOOL_PREFIX} ${notionAction.summary} (notion_create_page)${r.ok ? "" : " FAILED"}:\n${r.result}`;
   }
   if (
     opts.proactive &&
@@ -246,9 +343,11 @@ The user has been idle in this chat. Start a conversation only if you have a con
       ? "Only one Notion page can be auto-published per response; additional page requests were skipped."
       : notionAction && !notionDestination && !auto.length
         ? "Notion publishing was skipped because no destination is configured. Add an agent workspace page or default parent page in Settings."
-        : notionAction && !shouldPublishNotion && !auto.length
-          ? "Notion publishing was deferred until pending lookups or teammate handoffs are complete."
-          : "";
+        : notionBlocked && !auto.length
+          ? notionBlocked
+          : notionAction && !shouldPublishNotion && !notionRejected && !auto.length
+            ? "Notion publishing was deferred until pending lookups or teammate handoffs are complete."
+            : "";
   const reply: Msg = {
     id: uid(),
     role: "assistant",
@@ -264,12 +363,17 @@ The user has been idle in this chat. Start a conversation only if you have a con
       ),
       notionResult,
       publishNotice,
+      plansWillRun && !opts.from
+        ? "I'm working through this plan in the background and will post progress here (see Tasks)."
+        : "",
     ]
       .filter(Boolean)
       .join("\n\n"),
     at: Date.now(),
   };
 
+  opts.transcript?.push(reply.content);
+  const startedTasks: string[] = [];
   setState((s) => ({
     ...s,
     chats: opts.from ? s.chats : { ...s.chats, [agentId]: [...(s.chats[agentId] ?? []), reply] },
@@ -305,11 +409,23 @@ The user has been idle in this chat. Start a conversation only if you have a con
         : [
             ...parsed.plans.flatMap((plan) => {
               const parentId = uid();
-              const criteria = plan.acceptanceCriteria;
-              const deliverableCriteria = plan.deliverable && !criteria.some((criterion) => criterion.toLowerCase().includes(plan.deliverable.toLowerCase()))
-                ? [...criteria, `Produce the requested deliverable: ${plan.deliverable}`]
-                : criteria;
+              // Small models copy plan examples without criteria; derive one instead of blocking the task.
+              const criteria = plan.acceptanceCriteria.length
+                ? plan.acceptanceCriteria
+                : plan.goal || plan.steps.length
+                  ? [
+                      `Provide a complete, evidence-backed result for: ${plan.goal || plan.steps.join("; ")}`,
+                    ]
+                  : [];
+              const deliverableCriteria =
+                plan.deliverable &&
+                !criteria.some((criterion) =>
+                  criterion.toLowerCase().includes(plan.deliverable.toLowerCase()),
+                )
+                  ? [...criteria, `Produce the requested deliverable: ${plan.deliverable}`]
+                  : criteria;
               const childIds = plan.steps.map(() => uid());
+              if (deliverableCriteria.length) startedTasks.push(parentId);
               const parent = {
                 id: parentId,
                 title: plan.goal || "Agent assignment",
@@ -373,6 +489,25 @@ The user has been idle in this chat. Start a conversation only if you have a con
       });
     }
   }
+  if (plansWillRun && startedTasks.length)
+    setTimeout(() => startedTasks.forEach((id) => void taskRunner?.(id)), 0);
+  for (const h of parsed.handoffs)
+    trace({ kind: "handoff", agent: agentId, message: `Handed off to ${h.to}`, detail: h.message });
+
+  const next = (extra: Partial<AskOptions>): AskOptions => ({
+    ...opts,
+    depth: depth + 1,
+    ...(opts.taskExecution
+      ? {
+          scratch: [
+            ...(opts.scratch ?? []),
+            { role: "user" as const, content: userMsg.content },
+            { role: "assistant" as const, content: raw },
+          ],
+        }
+      : {}),
+    ...extra,
+  });
   // Lookups run now and their results go straight back to the agent (max 3 rounds).
   if (auto.length && depth < 3) {
     const results = await Promise.all(
@@ -390,7 +525,33 @@ The user has been idle in this chat. Start a conversation only if you have a con
       results.push(
         `${TOOL_PREFIX} Notion publishing deferred: finish the pending research lookups, then submit the final deliverable.`,
       );
-    return ask(agentId, results.join("\n\n"), { ...opts, depth: depth + 1 });
+    return ask(agentId, results.join("\n\n"), next({}));
+  }
+  const nudges = opts.nudges ?? 0;
+  const canNudge =
+    depth < 3 && nudges < 2 && !opts.proactive && opts.from !== "Team" && !plansWillRun;
+  if (canNudge && notionRejected) {
+    trace({
+      kind: "continue",
+      agent: agentId,
+      taskId: opts.taskId,
+      message: "Asked for the full report after a thin Notion body",
+    });
+    return ask(agentId, notionResult, next({ nudges: nudges + 1 }));
+  }
+  if (
+    canNudge &&
+    (opts.taskExecution || text.startsWith(TOOL_PREFIX)) &&
+    needsContinuation(parsed)
+  ) {
+    trace({
+      kind: "continue",
+      agent: agentId,
+      taskId: opts.taskId,
+      message: "Nudged: promised work without an action block",
+      detail: parsed.text.slice(0, 500),
+    });
+    return ask(agentId, `${TOOL_PREFIX} ${CONTINUE_NUDGE}`, next({ nudges: nudges + 1 }));
   }
   return reply;
 }

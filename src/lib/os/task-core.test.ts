@@ -67,3 +67,31 @@ describe("task lifecycle core", () => {
     );
   });
 });
+
+test("evaluation evidence tolerates markdown, whitespace and ellipses but not invention", () => {
+  const work = "**Finding one:** CareZone   tracks medications.\nSource https://example.com/a";
+  const criteria = ["Include a sourced finding"];
+  const raw = (evidence: string, criterion = criteria[0]) =>
+    JSON.stringify({
+      decision: "continue",
+      checks: [{ criterion, pass: true, evidence }],
+      feedback: "",
+    });
+  expect(
+    parseTaskEvaluation(
+      raw("Finding one: CareZone tracks medications ... https://example.com/a"),
+      criteria,
+      work,
+    )?.passed,
+  ).toBe(true);
+  expect(parseTaskEvaluation(raw("CareZone tracks prescriptions"), criteria, work)?.passed).toBe(
+    false,
+  );
+  expect(
+    parseTaskEvaluation(
+      raw("CareZone tracks medications", "Has a finding (reworded)"),
+      criteria,
+      work,
+    )?.passed,
+  ).toBe(true);
+});

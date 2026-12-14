@@ -467,19 +467,58 @@ export function buildNotionPageChildren(body: string, rawImages: unknown = []) {
   return [...paragraphs, ...imageBlocks];
 }
 
+// Models often invent image URLs (e.g. vendor.com/logo.png); keep only ones that load as images.
+async function verifiedImages(raw: unknown) {
+  if (!Array.isArray(raw)) return { images: raw, dropped: 0 };
+  const checks = await Promise.all(
+    raw.map(async (image) => {
+      const url =
+        image && typeof image === "object" ? (image as Record<string, unknown>)["url"] : undefined;
+      if (typeof url !== "string") return true;
+      try {
+        notionExternalUrl(url, "image", true);
+        const res = await fetch(url, {
+          method: "HEAD",
+          redirect: "follow",
+          signal: AbortSignal.timeout(5000),
+        });
+        const ok = res.ok
+          ? res
+          : await fetch(url, {
+              method: "GET",
+              redirect: "follow",
+              signal: AbortSignal.timeout(5000),
+            });
+        return ok.ok && (ok.headers.get("content-type") ?? "").startsWith("image/");
+      } catch {
+        return false;
+      }
+    }),
+  );
+  const images = raw.filter((_, i) => checks[i]);
+  return { images, dropped: raw.length - images.length };
+}
+
 async function notionCreate(p: P) {
   const parentId = s(p["parentId"]) || process.env["NOTION_PARENT_PAGE_ID"] || s(p["parent"]) || "";
   const id = parentId.match(/[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f-]{27}/i)?.[0]?.replace(/-/g, "");
   if (!id) throw new Error("Set a Notion parent page ID in Settings or bun run setup");
   if (!/^[0-9a-f]{32}$/i.test(id)) throw new Error("Invalid Notion parent page ID");
+  const body = s(p["body"]).trim();
+  const { images, dropped } = await verifiedImages(p["images"]);
+  if (!body && !(Array.isArray(images) && images.length))
+    throw new Error("Notion page body is empty; include the full report in params.body");
+  const children = buildNotionPageChildren(body, images);
   const r = await call<NPage>("notion", "/pages", {
     json: {
       parent: { page_id: id },
       properties: { title: { title: [{ text: { content: s(p["title"]) } }] } },
-      children: buildNotionPageChildren(s(p["body"]), p["images"]),
+      children,
     },
   });
-  return `Created Notion page ${r.url ?? r.id}.`;
+  return `Created Notion page ${r.url ?? r.id}.${
+    dropped ? ` Skipped ${dropped} image${dropped === 1 ? "" : "s"} that could not be loaded.` : ""
+  }`;
 }
 
 // ---------- MCP (Kelly) — Streamable HTTP JSON-RPC client ----------

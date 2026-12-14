@@ -39,7 +39,7 @@ To save something durable to the user's workspace, emit:
 \`\`\`
 BIG GOALS: when the user gives you a large or fuzzy goal, break it into small concrete subtasks and emit
 \`\`\`plan
-{"goal":"...","steps":["first step","second step"]}
+{"goal":"...","steps":["first step","second step"],"acceptanceCriteria":["observable result that proves the goal is met"],"deliverable":"what the user receives"}
 \`\`\`
 then work through the steps one at a time, saying which step you are on and checking each result before moving on.
 SELF-IMPROVEMENT: after a mistake, a correction, a rejected proposal, or when you find a strategy that works, emit

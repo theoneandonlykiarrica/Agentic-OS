@@ -84,6 +84,9 @@ export function normalizeTask(value: unknown): Task | null {
     ...(typeof task["error"] === "string" ? { error: task["error"] } : {}),
     ...(typeof task["attempts"] === "number" ? { attempts: task["attempts"] } : {}),
     ...(typeof task["completedAt"] === "number" ? { completedAt: task["completedAt"] } : {}),
+    ...(typeof task["deliverableUrl"] === "string"
+      ? { deliverableUrl: task["deliverableUrl"] }
+      : {}),
   };
 }
 
@@ -122,6 +125,23 @@ export function taskStatusLabel(status: TaskStatus): string {
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
+const normalize = (text: string) =>
+  text
+    .replace(/[*_`#>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+
+/** Evidence counts only if it is actually in the work (ignoring whitespace, case, markdown and ellipses). */
+export function evidenceInWork(evidence: string, work: string): boolean {
+  const haystack = normalize(work);
+  const fragments = evidence
+    .split(/\.{3}|…/)
+    .map(normalize)
+    .filter((fragment) => fragment.length >= 12);
+  return fragments.length > 0 && fragments.every((fragment) => haystack.includes(fragment));
+}
+
 export function parseTaskEvaluation(
   raw: string,
   criteria: string[],
@@ -144,22 +164,36 @@ export function parseTaskEvaluation(
   const rawChecks = result["checks"];
   if (!Array.isArray(rawChecks)) return null;
 
-  const checks: TaskEvaluation["checks"] = criteria.map((criterion) => {
-    const rawCheck = rawChecks.find((check: unknown) => {
-      if (!check || typeof check !== "object") return false;
-      const record = check as Record<string, unknown>;
-      return typeof record["criterion"] === "string" && record["criterion"] === criterion;
-    }) as Record<string, unknown> | undefined;
+  const records = rawChecks.filter(
+    (check: unknown): check is Record<string, unknown> => !!check && typeof check === "object",
+  );
+  const claimed = new Set<Record<string, unknown>>();
+  const checks: TaskEvaluation["checks"] = criteria.map((criterion, index) => {
+    const byName =
+      records.find((r) => r["criterion"] === criterion) ??
+      records.find(
+        (r) =>
+          typeof r["criterion"] === "string" && normalize(r["criterion"]) === normalize(criterion),
+      );
+    const byIndex = records[index];
+    const rawCheck =
+      byName ??
+      (byIndex && !claimed.has(byIndex) && !criteria.includes(String(byIndex["criterion"]))
+        ? byIndex
+        : undefined);
+    if (rawCheck) claimed.add(rawCheck);
     const evidence = typeof rawCheck?.["evidence"] === "string" ? rawCheck["evidence"].trim() : "";
     return {
       criterion,
-      pass: rawCheck?.["pass"] === true && !!evidence && work.includes(evidence),
+      pass: rawCheck?.["pass"] === true && evidenceInWork(evidence, work),
       evidence,
     };
   });
+  // Verified evidence for every criterion is what counts; the evaluator's own
+  // "continue" verdict is advisory unless it reports a blocker.
   const passed =
     criteria.length > 0 &&
-    decision === "complete" &&
+    decision !== "blocked" &&
     checks.length === criteria.length &&
     checks.every((check) => check.pass);
   return {
