@@ -5,6 +5,7 @@ import { modelForAgent, streamChat } from "./llm";
 import { parseBlocks } from "./parse";
 import {
   addLessons,
+  appendTeamChat,
   getState,
   setAgentStatus,
   setState,
@@ -100,6 +101,7 @@ function explicitlyRequestedWorkers(t: Thread, coordinator: AgentId | null) {
 export function startThread(o: {
   title: string;
   kind?: "social" | "activity";
+  origin?: "team";
   starter: AgentId | "you";
   participants: AgentId[];
   opening: string;
@@ -109,6 +111,7 @@ export function startThread(o: {
     id,
     title: o.title.slice(0, 120),
     ...(o.kind ? { kind: o.kind } : {}),
+    ...(o.origin ? { origin: o.origin } : {}),
     starter: o.starter,
     participants: [...new Set(o.participants)],
     messages: [{ id: uid(), from: o.starter, content: o.opening, at: Date.now() }],
@@ -624,6 +627,22 @@ export async function runThread(id: string) {
     }
     const completedThread = getThread(id);
     if (!completedThread) return;
+    // Work assigned in Team chat is coordinated in Staff chatter; report the outcome back to Team chat.
+    if (completedThread.origin === "team") {
+      const lead = coordinatorFor(completedThread);
+      const last = [...completedThread.messages]
+        .reverse()
+        .find((m) => m.from !== "you" && (m.from === lead || !lead));
+      if (last && lead)
+        appendTeamChat({
+          id: uid(),
+          from: lead,
+          content: `Update on "${completedThread.title}" from Staff chatter (${completedThread.participants
+            .map(nameOf)
+            .join(", ")}):\n\n${last.content}`,
+          at: Date.now(),
+        });
+    }
     // Report back to whoever started it, in their own chat with you.
     if (completedThread.starter !== "you") {
       const last = [...completedThread.messages]

@@ -48,6 +48,8 @@ export interface Thread {
   id: string;
   title: string;
   kind?: "social" | "activity";
+  /** "team": started from Team chat, so the result is reported back there. */
+  origin?: "team";
   starter: AgentId | "you";
   participants: AgentId[];
   messages: ThreadMsg[];
@@ -628,6 +630,7 @@ function normalizeImport(raw: unknown): State {
       ) &&
       (item.status === "active" || item.status === "done") &&
       (item.kind === undefined || item.kind === "social" || item.kind === "activity") &&
+      (item.origin === undefined || item.origin === "team") &&
       hasNumber(item, "at"),
   );
   const metrics = validateImportedArray(

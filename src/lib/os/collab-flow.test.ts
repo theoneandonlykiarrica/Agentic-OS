@@ -54,7 +54,12 @@ test("a coordinator delegates, the worker researches, then only the final report
   });
 
   const thread = getState().threads.find((item) => item.id === threadId);
-  expect(thread?.messages.map((message) => message.from)).toEqual(["you", "Cookie", "Kelly", "Cookie"]);
+  expect(thread?.messages.map((message) => message.from)).toEqual([
+    "you",
+    "Cookie",
+    "Kelly",
+    "Cookie",
+  ]);
   expect(thread?.messages[2]?.content).toContain("not proof of arrival");
   expect(thread?.messages[3]?.content).toContain("The review is complete.");
   expect(thread?.messages[3]?.content).toContain("Notion page created.");
@@ -299,4 +304,29 @@ test("prose assignments reach the right worker, and empty or stalled turns are r
     "Keisha",
     "Kelly",
   ]);
+});
+
+test("work assigned in Team chat is coordinated in Staff chatter and reported back to Team chat", async () => {
+  const report =
+    "Consolidated findings: caregivers need respite care, mental health support and easier access to resources. Source: https://www.norc.org/research/library/caregivers-need-support.html";
+  streamChat
+    .mockResolvedValueOnce("* Stanley: Research caregiver pain points with sources.")
+    .mockResolvedValueOnce(`Findings: ${report}`)
+    .mockResolvedValueOnce(`${report}\n[DONE]`);
+
+  const threadId = startThread({
+    title: "Porchlight deliverables",
+    origin: "team",
+    starter: "you",
+    participants: ["Kelly", "Stanley"],
+    opening: "Gather all findings for Porchlight and organize them for review.",
+  });
+  await vi.waitFor(() => {
+    expect(getState().threads.find((thread) => thread.id === threadId)?.status).toBe("done");
+  });
+
+  const update = getState().teamChat?.at(-1);
+  expect(update?.from).toBe("Kelly");
+  expect(update?.content).toContain('Update on "Porchlight deliverables" from Staff chatter');
+  expect(update?.content).toContain("Consolidated findings");
 });

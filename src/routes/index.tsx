@@ -92,9 +92,33 @@ function Home() {
       return;
     }
 
-    if (statusRequest) {
+    const teamWork =
+      !conversationMode &&
+      matched.length > 1 &&
+      (statusRequest ||
+        /(\bhey\b|\bhi\b|\bmorning\b)\s+(team|everyone)|\beveryone\b|\ball agents\b|\bteam\b|who can help|project/i.test(
+          trimmed,
+        ));
+    // Team chat is where you assign work and check in; the staff coordinate it in Staff chatter
+    // and the coordinator reports the outcome back here.
+    if (teamWork) {
+      const lead = matched[0]!;
+      const others = matched
+        .slice(1)
+        .map((id) => AGENTS.find((agent) => agent.id === id)?.name ?? id)
+        .join(", ");
+      appendTeamChat({
+        id: uid(),
+        from: lead,
+        content: statusRequest
+          ? `Checking in with ${others} in Staff chatter. I'll post everyone's status here.`
+          : `Got it. I'm coordinating this with ${others} in Staff chatter and will post the results here when we're done.`,
+        at: Date.now(),
+        replyTo: userMessage.id,
+      });
       startThread({
         title: trimmed.split("\n")[0]!.slice(0, 80),
+        origin: "team",
         starter: "you",
         participants: matched,
         opening: trimmed,
@@ -118,13 +142,7 @@ function Home() {
     );
     setBusyIds((ids) => ids.filter((id) => !replies.includes(id)));
 
-    const shouldHuddle =
-      matched.length > 1 &&
-      (conversationMode !== null ||
-        /(\bhey\b|\bhi\b)\s+(team|everyone)|\beveryone\b|\ball agents\b|\bteam\b|who can help|project/i.test(
-          trimmed,
-        ));
-    if (shouldHuddle) {
+    if (matched.length > 1 && conversationMode !== null) {
       startThread({
         title: trimmed.split("\n")[0]!.slice(0, 80),
         ...(conversationMode ? { kind: conversationMode } : {}),
