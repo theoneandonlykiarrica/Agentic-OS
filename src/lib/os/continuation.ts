@@ -14,3 +14,13 @@ export function needsContinuation(parsed: ReturnType<typeof parseBlocks>) {
   if (parsed.actions.length || parsed.handoffs.length || parsed.plans.length) return false;
   return PROMISE.test(parsed.text) || PERMISSION.test(parsed.text);
 }
+
+/** A worker that asks for direction or waits instead of doing its assigned work. */
+export function asksForDirection(text: string) {
+  return (
+    text.length < 800 &&
+    /\b(?:would you like me to|should i|can i|shall i|let me know|waiting for|give me more direction|how (?:would you like|should) (?:me|i) (?:to )?proceed)\b/i.test(
+      text,
+    )
+  );
+}

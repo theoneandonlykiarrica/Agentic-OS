@@ -4,6 +4,7 @@ import {
   isDone,
   isTeamStatusRequest,
   nextSpeaker,
+  parseProseAssignments,
   teamConversationMode,
 } from "./collab-core";
 import { modelForAgent } from "./llm";
@@ -147,5 +148,25 @@ describe("portable backups", () => {
   it("preserves the autonomous research preference in portable backups", () => {
     importAll(JSON.stringify({ settings: { autonomousResearch: false } }));
     expect(getState().settings.autonomousResearch).toBe(false);
+  });
+});
+
+test("prose assignments written without handoff blocks are recognized", () => {
+  const text = `**Assigned Tasks:**
+
+* Stanley: Conduct in-depth analysis of real-world caregiving problems.
+* Keisha: Research the target audiences for Porchlight.
+- **Tyrone** - Create a market trends report for Porchlight.
+Cookie is great.`;
+  const found = parseProseAssignments(text, [
+    { id: "Stanley", name: "Stanley" },
+    { id: "Keisha", name: "Keisha" },
+    { id: "Tyrone", name: "Tyrone" },
+    { id: "Cookie", name: "Cookie" },
+  ]);
+  expect(Object.fromEntries(found)).toEqual({
+    Stanley: "Conduct in-depth analysis of real-world caregiving problems.",
+    Keisha: "Research the target audiences for Porchlight.",
+    Tyrone: "Create a market trends report for Porchlight.",
   });
 });

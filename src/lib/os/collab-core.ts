@@ -64,3 +64,21 @@ export function canFinish(t: Thread, speaker: AgentId, text: string, askedTo?: A
 export function agentTurns(t: Thread) {
   return t.messages.filter((m) => m.from !== "you").length;
 }
+
+/** Reads "Stanley: do X" style assignments a coordinator wrote as prose instead of handoff blocks. */
+export function parseProseAssignments(text: string, workers: { id: AgentId; name: string }[]) {
+  const found = new Map<AgentId, string>();
+  for (const line of text.split("\n")) {
+    const clean = line
+      .replace(/[*_`]/g, "")
+      .replace(/^\s*(?:[-•]|\d+[.)])\s*/, "")
+      .trim();
+    for (const w of workers) {
+      const m = new RegExp(`^@?${w.name}\\b\\s*(?:[:\\-–—]|will|should|to)\\s*(.{12,})$`, "i").exec(
+        clean,
+      );
+      if (m && !found.has(w.id)) found.set(w.id, m[1]!.trim());
+    }
+  }
+  return found;
+}

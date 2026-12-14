@@ -19,6 +19,7 @@ import {
   isTeamStatusRequest,
   MAX_TURNS,
   nextSpeaker,
+  parseProseAssignments,
   stripDone,
 } from "./collab-core";
 import { isRead, shouldAutoRunRead } from "./actions";
@@ -27,6 +28,7 @@ import { buildSkillContext } from "./skills";
 import { buildSharedConversationMemory } from "./memory";
 import { prepareNotionParams } from "./notion-deliverable";
 import { trace } from "./trace";
+import { asksForDirection, needsContinuation } from "./continuation";
 
 const running = new Set<string>();
 const resumeRequested = new Set<string>();
@@ -195,10 +197,21 @@ If you are the coordinator, use this page as parentId for the final consolidated
     role: m.from === me ? ("assistant" as const) : ("user" as const),
     content: m.from === me ? m.content : `${nameOf(m.from)}: ${m.content}`,
   }));
+  // Small models ignore instructions buried in a long system prompt; repeat the assignment last.
+  const coordinatorName = coordinator ? nameOf(coordinator) : "The coordinator";
+  if (fallbackTask)
+    history = [
+      ...history,
+      {
+        role: "user" as const,
+        content: `${coordinatorName} (coordinator) to ${agent.name}: Your assignment: ${fallbackTask} Do it now and report concrete findings with source links.`,
+      },
+    ];
   let raw = "";
   let p: ReturnType<typeof parseBlocks>;
   const readResults: string[] = [];
   let lookupRounds = 0;
+  let nudged = false;
   for (;;) {
     if (cancelled.has(t.id)) throw new Error("Staff conversation was deleted.");
     try {
@@ -226,7 +239,39 @@ If you are the coordinator, use this page as parentId for the final consolidated
             shouldAutoRunRead(a.type, st.settings.autoRead, st.settings.autonomousResearch),
           )
         : [];
-    if (!auto.length) break;
+    if (!auto.length) {
+      const work = !t.kind && !statusRequest && !forceFinalization;
+      const isCoordinator = me === coordinator;
+      const stalled =
+        work &&
+        !nudged &&
+        !p.actions.length &&
+        !p.handoffs.length &&
+        (!p.text.trim() ||
+          (!isCoordinator &&
+            !readResults.length &&
+            (needsContinuation(p) || asksForDirection(p.text))));
+      if (!stalled) break;
+      nudged = true;
+      const nudge = isCoordinator
+        ? "[system] Your reply was empty. If a teammate has not been assigned yet, assign the next one now with a handoff block. If everyone has reported, synthesize their findings into the requested deliverable."
+        : `[system] Do not wait or ask for direction. ${fallbackTask ? `Your assignment: ${fallbackTask}` : "Do the task the coordinator assigned you above."} Emit a lookup action now if you need information, otherwise report your concrete findings with source links.`;
+      trace({
+        kind: "continue",
+        agent: me,
+        threadId: t.id,
+        message: isCoordinator
+          ? "Huddle: coordinator reply was empty; asked again"
+          : "Huddle: worker stalled; told to do its assignment",
+        detail: p.text.slice(0, 500),
+      });
+      history = [
+        ...history,
+        { role: "assistant" as const, content: raw },
+        { role: "user" as const, content: nudge },
+      ];
+      continue;
+    }
 
     const results = await Promise.all(
       auto.map(async (a) =>
@@ -424,6 +469,7 @@ export async function runThread(id: string) {
         .map((message) => message.from as AgentId),
     );
     let queuedAssignment: { agent: AgentId; task: string } | undefined;
+    const proseAssignments = new Map<AgentId, string>();
     let forceFinalization = false;
     let finalizationAttempted = false;
     for (;;) {
@@ -485,7 +531,16 @@ export async function runThread(id: string) {
         continue;
       }
       if (me === currentCoordinator && !askedTo && !t.kind) {
-        const nextWorker = [...requestedWorkers, ...t.participants].find(
+        const workers = t.participants
+          .filter((agent) => agent !== currentCoordinator)
+          .map((agent) => ({ id: agent, name: nameOf(agent) }));
+        for (const [agent, task] of parseProseAssignments(r.msg.content, workers))
+          if (!proseAssignments.has(agent)) proseAssignments.set(agent, task);
+        const nextWorker = [
+          ...requestedWorkers,
+          ...proseAssignments.keys(),
+          ...t.participants,
+        ].find(
           (agent) =>
             t.participants.includes(agent) &&
             agent !== currentCoordinator &&
@@ -495,15 +550,28 @@ export async function runThread(id: string) {
         if (nextWorker) {
           askedTo = nextWorker;
           assigned.push(nextWorker);
-          queuedAssignment = {
-            agent: nextWorker,
-            task: fallbackWorkPackage(
-              nextWorker,
-              t.messages.some(
-                (message) => message.from === "you" && isTeamStatusRequest(message.content),
+          const statusOnly = t.messages.some(
+            (message) => message.from === "you" && isTeamStatusRequest(message.content),
+          );
+          const task =
+            (!statusOnly && proseAssignments.get(nextWorker)) ||
+            fallbackWorkPackage(nextWorker, statusOnly);
+          queuedAssignment = { agent: nextWorker, task };
+          trace({
+            kind: "handoff",
+            agent: currentCoordinator ?? undefined,
+            threadId: t.id,
+            message: `Huddle: assigned ${nameOf(nextWorker)}${proseAssignments.has(nextWorker) ? " (from the coordinator's plan)" : " (default work package)"}`,
+            detail: task,
+          });
+          // Make the assignment visible in the thread instead of an empty "(no comment)".
+          if (r.msg.content === "(no comment)")
+            patch(id, (x) => ({
+              ...x,
+              messages: x.messages.map((m) =>
+                m.id === r.msg.id ? { ...m, content: `@${nameOf(nextWorker)} ${task}` } : m,
               ),
-            ),
-          };
+            }));
         } else if (!finalizationAttempted) {
           finalizationAttempted = true;
           forceFinalization = true;

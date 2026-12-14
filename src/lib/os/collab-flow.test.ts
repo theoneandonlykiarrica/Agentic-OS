@@ -253,3 +253,50 @@ test("deleting an active staff conversation aborts its model call and releases i
   });
   expect(execute).not.toHaveBeenCalled();
 });
+
+test("prose assignments reach the right worker, and empty or stalled turns are retried", async () => {
+  const findings =
+    "Caregivers report isolation, strain and unmet needs; respite care and easier access to resources help most. Sources: https://pmc.ncbi.nlm.nih.gov/articles/PMC6794214/ and https://www.norc.org/research/library/caregivers-need-support.html";
+  streamChat
+    .mockResolvedValueOnce(
+      "**Assigned Tasks:**\n\n* Stanley: Analyze real-world caregiving problems Porchlight can solve.\n* Keisha: Research Porchlight's target audiences and their pain points.",
+    )
+    .mockResolvedValueOnce(findings)
+    .mockResolvedValueOnce("")
+    .mockResolvedValueOnce("")
+    .mockResolvedValueOnce(
+      "Can I propose a handoff to Kelly or would you like to give me more direction?",
+    )
+    .mockResolvedValueOnce(`Audiences: adult children caring for parents. ${findings}`)
+    .mockResolvedValueOnce(`Consolidated findings for review. ${findings}\n[DONE]`);
+
+  const threadId = startThread({
+    title: "Porchlight deliverables",
+    starter: "you",
+    participants: ["Kelly", "Stanley", "Keisha"],
+    opening: "Finish planning and gather all findings and organize them for review.",
+  });
+  await vi.waitFor(() => {
+    expect(getState().threads.find((thread) => thread.id === threadId)?.status).toBe("done");
+  });
+
+  const thread = getState().threads.find((item) => item.id === threadId)!;
+  const lastUser = (call: number) =>
+    streamChat.mock.calls[call]?.[0].history.at(-1).content as string;
+  expect(lastUser(1)).toContain("Analyze real-world caregiving problems Porchlight can solve.");
+  expect(lastUser(3)).toContain("Your reply was empty");
+  expect(lastUser(4)).toContain("Research Porchlight's target audiences and their pain points.");
+  expect(lastUser(5)).toContain("Do not wait or ask for direction");
+  expect(thread.messages.map((m) => m.content)).not.toContain("(no comment)");
+  expect(thread.messages.some((m) => m.content.startsWith("@Keisha Research Porchlight"))).toBe(
+    true,
+  );
+  expect(thread.messages.map((m) => m.from)).toEqual([
+    "you",
+    "Kelly",
+    "Stanley",
+    "Kelly",
+    "Keisha",
+    "Kelly",
+  ]);
+});
