@@ -55,3 +55,16 @@ describe("plans and lessons", () => {
     expect(p.text).toBe("ok");
   });
 });
+
+describe("blocks fenced as json", () => {
+  it("recovers an action, handoff, or plan fenced as json but leaves ordinary JSON visible", () => {
+    const p = parseBlocks(
+      'Publishing now.\n```json\n{"type":"notion_create_page","summary":"Report","params":{"title":"Apps"}}\n```\n```\n{"to":"Stanley","message":"Research pain points"}\n```\n```json\n{"goal":"Compare","steps":["search","write"]}\n```\nExample config:\n```json\n{"type":"module","name":"app"}\n```',
+    );
+    expect(p.actions.map((a) => a.type)).toEqual(["notion_create_page"]);
+    expect(p.handoffs).toEqual([{ to: "Stanley", message: "Research pain points" }]);
+    expect(p.plans[0]?.steps).toEqual(["search", "write"]);
+    expect(p.text).toContain('{"type":"module","name":"app"}');
+    expect(p.text).not.toContain("notion_create_page");
+  });
+});
