@@ -159,10 +159,11 @@ function SettingsPage() {
               Run public research and publish final Notion deliverables automatically
             </Label>
             <p className="text-xs text-muted-foreground">
-              Web searches and page reads run without approval. Agents can publish requested
-              deliverables to their configured Notion page; in a huddle, only the coordinator can
-              publish the final report. Email, calls, bookings, payments, and other writes still
-              require approval.
+              Web searches and page reads always run without approval. When this is on, agents also
+              save notes, add reminders, save email drafts and publish requested deliverables to
+              their Notion page without asking; in a huddle, only the coordinator publishes the
+              final report. Sending email, calls, bookings, cancellations, payments and MCP tools
+              still require approval.
             </p>
           </div>
           <Switch

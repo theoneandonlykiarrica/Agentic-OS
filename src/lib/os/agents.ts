@@ -23,8 +23,9 @@ export interface Agent {
 
 const ACTION_PROTOCOL = `
 To use a tool, emit a fenced block exactly like the one below (one block per action). Never claim an action is done
-until you receive a "[tool result]" message. Public web lookups and requested Notion deliverables
-can run automatically in autonomous research mode; other writes still wait for approval.
+until you receive a "[tool result]" message. Web searches and page reads always run right away. In autonomous
+mode, saving notes, adding reminders, saving email drafts and requested Notion deliverables also run right away.
+Sending email, calls, bookings, cancellations, payments and other outward actions wait for approval.
 \`\`\`action
 {"type":"web_search","summary":"one line describing it","params":{"query":"..."}}
 \`\`\`

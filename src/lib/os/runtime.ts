@@ -13,7 +13,7 @@ import {
   type Approval,
   type Msg,
 } from "./store";
-import { isRead, shouldAutoRunRead } from "./actions";
+import { isLowRiskWrite, isRead, shouldAutoRunRead } from "./actions";
 import { execute } from "./executors";
 import { startThread } from "./collab";
 import { NO_PROACTIVE_MESSAGE } from "./proactive";
@@ -259,10 +259,18 @@ The user has been idle in this chat. Start a conversation only if you have a con
       : [];
   const notionAction = notionActions[0];
   const notionDestination = st.notionAgentPages?.[agentId] || st.settings.notionParentId;
+  const lowRisk =
+    !opts.proactive && st.settings.autonomousResearch
+      ? allowed.filter((a) => isLowRiskWrite(a.type))
+      : [];
   const queued = opts.proactive
     ? []
     : allowed.filter(
-        (a) => !auto.includes(a) && !skippedLookups.includes(a) && !notionActions.includes(a),
+        (a) =>
+          !auto.includes(a) &&
+          !skippedLookups.includes(a) &&
+          !notionActions.includes(a) &&
+          !lowRisk.includes(a),
       );
   const unresolvedRead = queued.some((a) => isRead(a.type));
   const task = opts.taskId ? st.tasks.find((t) => t.id === opts.taskId) : undefined;
@@ -348,6 +356,25 @@ The user has been idle in this chat. Start a conversation only if you have a con
     auto.length === 0
   )
     return { id: uid(), role: "assistant", content: "", at: Date.now() } satisfies Msg;
+  const lowRiskResults: string[] = [];
+  for (const a of lowRisk) {
+    const r = await timedExecute({
+      agent: agentId,
+      type: a.type,
+      summary: a.summary,
+      params: a.params,
+    });
+    lowRiskResults.push(
+      `${TOOL_PREFIX} ${a.summary} (${a.type})${r.ok ? "" : " FAILED"}:\n${r.result}`,
+    );
+    trace({
+      kind: "tool",
+      agent: agentId,
+      taskId: opts.taskId,
+      message: `${r.ok ? "Ran" : "Failed"} without approval: ${a.summary}`,
+      detail: r.result,
+    });
+  }
   const publishNotice =
     notionActions.length > 1
       ? "Only one Notion page can be auto-published per response; additional page requests were skipped."
@@ -371,6 +398,7 @@ The user has been idle in this chat. Start a conversation only if you have a con
               : "(proposed actions below)"),
         agentId,
       ),
+      ...lowRiskResults,
       notionResult,
       publishNotice,
       skippedLookups.length

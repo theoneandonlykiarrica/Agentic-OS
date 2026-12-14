@@ -23,7 +23,7 @@ import {
   parseProseAssignments,
   stripDone,
 } from "./collab-core";
-import { isRead, shouldAutoRunRead } from "./actions";
+import { isLowRiskWrite, isRead, shouldAutoRunRead } from "./actions";
 import { execute } from "./executors";
 import { buildSkillContext } from "./skills";
 import { buildSharedConversationMemory } from "./memory";
@@ -175,7 +175,7 @@ If you are not the coordinator, work only on the task assigned to you. Read the 
 The coordinator must assign each teammate at most once in this huddle. Already assigned: ${alreadyAssigned.map(nameOf).join(", ") || "none"}.
 Use lookups for your assignment when useful, then base your report on the returned results. Include concrete findings, proposals, and source links where relevant. Keep coordination messages short; a research report may be up to 350 words.
 SOURCE DEPTH: Do not stop after a search or with a bare reference list. Open promising result URLs with read_url, compare at least two relevant sources when available, distinguish verified facts from claims, and report concrete conclusions with links.
-Workers report findings in this thread and must not create Notion pages. The coordinator publishes one consolidated Notion page only after all work and handoffs are complete, then ends with ${"[DONE]"}. Autonomous research is ${st.settings.autonomousResearch ? "enabled" : "disabled"}: when enabled, public web lookups and that final Notion page run automatically; other writes still require approval. Never claim a page exists until you receive its tool result.`;
+Workers report findings in this thread and must not create Notion pages. The coordinator publishes one consolidated Notion page only after all work and handoffs are complete, then ends with ${"[DONE]"}. Autonomous research is ${st.settings.autonomousResearch ? "enabled" : "disabled"}: web lookups always run automatically; when enabled, notes, reminders, email drafts and that final Notion page also run automatically. Sending, calling, booking, paying and other outward actions still require approval. Never claim a page exists until you receive its tool result.`;
   const sys =
     buildSystemPrompt(
       agent,
@@ -332,8 +332,14 @@ If you are the coordinator, use this page as parentId for the final consolidated
     ? allowed.filter((a) => a.type === "notion_create_page")
     : [];
   const notionAction = notionActions[0];
+  const lowRisk = st.settings.autonomousResearch
+    ? allowed.filter((a) => isLowRiskWrite(a.type))
+    : [];
   const queued = allowed.filter(
-    (a) => (!auto.includes(a) || lookupRounds >= 3) && !notionActions.includes(a),
+    (a) =>
+      !(auto.includes(a) && (lookupRounds < 3 || isRead(a.type))) &&
+      !notionActions.includes(a) &&
+      !lowRisk.includes(a),
   );
   let askedTo: AgentId | undefined;
   const handoffs = me === coordinator ? p.handoffs : [];
@@ -416,6 +422,20 @@ If you are the coordinator, use this page as parentId for the final consolidated
     });
   }
   if (cancelled.has(t.id)) throw new Error("Staff conversation was deleted.");
+  const lowRiskResults: string[] = [];
+  for (const a of lowRisk) {
+    const r = await execute({ agent: me, type: a.type, summary: a.summary, params: a.params });
+    lowRiskResults.push(
+      `[tool result] ${a.summary} (${a.type})${r.ok ? "" : " FAILED"}:\n${r.result}`,
+    );
+    trace({
+      kind: "tool",
+      agent: me,
+      threadId: t.id,
+      message: `${r.ok ? "Ran" : "Failed"} without approval: ${a.summary}`,
+      detail: r.result,
+    });
+  }
   const publicationNotice =
     notionActions.length > 1
       ? "Only one Notion page is published per huddle; additional page requests were skipped."
@@ -430,7 +450,14 @@ If you are the coordinator, use this page as parentId for the final consolidated
             : "";
   const readResultText = readResults.length > 0 ? readResults.join("\n\n") : "";
   const content =
-    [sanitizeAgentReply(p.text, me), handoffText, readResultText, notionResult, publicationNotice]
+    [
+      sanitizeAgentReply(p.text, me),
+      handoffText,
+      readResultText,
+      ...lowRiskResults,
+      notionResult,
+      publicationNotice,
+    ]
       .filter(Boolean)
       .join("\n\n") ||
     (p.invalidBlocks

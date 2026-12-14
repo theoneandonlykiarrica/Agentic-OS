@@ -17,6 +17,7 @@ test("writes stay write-classified so autonomy can grant narrow exceptions", () 
 });
 test("autonomous research only bypasses approval for public web lookups", () => {
   expect(shouldAutoRunRead("web_search", false, true)).toBe(true);
+  expect(shouldAutoRunRead("web_search", false, false)).toBe(true);
   expect(shouldAutoRunRead("read_url", false, true)).toBe(true);
   expect(shouldAutoRunRead("gmail_read_recent", false, true)).toBe(false);
   expect(shouldAutoRunRead("gmail_read_recent", true, false)).toBe(true);

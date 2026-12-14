@@ -35,7 +35,7 @@ use the editor.
 
 - App is local-first: all user state in `src/lib/os/store.ts` (localStorage) so it runs offline after download; the only server code is the thin tool bridge below.
 - Connected services run server-side in `src/server/` via `runTool` (passcode-checked against OWNER_PASSCODE); `providers.ts` picks Lovable gateway or direct provider credentials so the code works outside Lovable.
-- Action catalog lives in `src/lib/os/actions.ts`: public web research may auto-run in autonomous research mode; other reads use Auto-read. Write actions go through Approvals except requested Notion deliverables in autonomous research mode.
+- Action catalog lives in `src/lib/os/actions.ts`: public web research always auto-runs; other reads use Auto-read. In autonomous research mode, `LOW_RISK_WRITES` (notes, reminders, email drafts) and requested Notion deliverables run unattended; every other write (send, call, book, cancel, pay, MCP) goes through Approvals.
 - LLM calls go browser → local Ollama (`src/lib/os/llm.ts`) so models stay on the user's machine; don't route them through a server.
 - Agents emit action blocks; `executors.ts` runs approved actions and, when autonomous research is enabled, public lookups and requested Notion deliverables. Other outward-facing writes remain approval-gated.
 - Agent definitions live only in `src/lib/os/agents.ts`; UI derives from that list.

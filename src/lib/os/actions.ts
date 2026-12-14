@@ -1,6 +1,7 @@
 // Catalog of every action an agent can propose.
-// Public web research may auto-run in autonomous research mode; other reads use Auto-read.
-// Writes normally wait for approval; autonomous mode is limited to final Notion deliverables.
+// Public web lookups always run without approval; private reads use Auto-read.
+// In autonomous mode, low-risk workspace writes and final Notion deliverables also run unattended;
+// anything that sends, spends, books, calls, deletes or runs external tools waits for approval.
 // where "server" = runs through a connected service; "local" = runs in this browser.
 export interface ActionSpec {
   kind: "read" | "write";
@@ -148,12 +149,15 @@ export const spec = (t: string): ActionSpec | undefined =>
   (ACTIONS as Record<string, ActionSpec>)[t];
 export const isRead = (t: string) => spec(t)?.kind === "read";
 export const isAutonomousResearchRead = (t: string) => t === "web_search" || t === "read_url";
-export const shouldAutoRunRead = (type: string, autoRead: boolean, autonomousResearch: boolean) =>
-  isRead(type) && (autoRead || (autonomousResearch && isAutonomousResearchRead(type)));
+export const shouldAutoRunRead = (type: string, autoRead: boolean, _autonomousResearch?: boolean) =>
+  isRead(type) && (autoRead || isAutonomousResearchRead(type));
+// Writes that stay in the user's own workspace and send, spend, book or delete nothing.
+export const LOW_RISK_WRITES: readonly string[] = ["save_note", "create_reminder", "draft_email"];
+export const isLowRiskWrite = (t: string) => LOW_RISK_WRITES.includes(t);
 export const docsFor = (types: ActionType[]) =>
   types
     .map(
       (t) =>
-        `- ${t} (${ACTIONS[t].kind === "read" ? "lookup, runs right away" : "NEEDS APPROVAL"}): params ${ACTIONS[t].params}`,
+        `- ${t} (${ACTIONS[t].kind === "read" ? "lookup, runs right away" : isLowRiskWrite(t) ? "workspace only, runs right away in autonomous mode" : "NEEDS APPROVAL"}): params ${ACTIONS[t].params}`,
     )
     .join("\n");

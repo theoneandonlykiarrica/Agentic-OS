@@ -262,3 +262,34 @@ test("lookups past the per-turn limit are skipped instead of waiting in Approval
   expect(getState().approvals).toEqual([]);
   expect(reply.content).toContain("Lookup limit reached");
 });
+
+test("low-risk workspace writes run without approval while sending email still waits", async () => {
+  streamChat.mockResolvedValueOnce(
+    'Saved and drafted.\n```action\n{"type":"save_note","summary":"Save findings","params":{"title":"Findings","body":"CareZone leads."}}\n```\n```action\n{"type":"send_email","summary":"Email the caregiver","params":{"to":"person@example.com","subject":"Hi","body":"Hi"}}\n```',
+  );
+  execute.mockResolvedValue({ ok: true, result: "Saved to workspace." });
+
+  const reply = await ask("Keisha", "Save the findings and email the caregiver.");
+
+  expect(execute.mock.calls.map(([action]) => action.type)).toEqual(["save_note"]);
+  expect(reply.content).toContain("Saved to workspace.");
+  expect(getState().approvals).toMatchObject([{ type: "send_email", status: "pending" }]);
+});
+
+test("web searches run without approval even when autonomy settings are off", async () => {
+  setState((state) => ({
+    ...state,
+    settings: { ...state.settings, autonomousResearch: false, autoRead: false },
+  }));
+  streamChat
+    .mockResolvedValueOnce(
+      'Searching.\n```action\n{"type":"web_search","summary":"Search apps","params":{"query":"caregiving apps"}}\n```',
+    )
+    .mockResolvedValueOnce("CareZone and Lotsa Helping Hands are the main options.");
+  execute.mockResolvedValue({ ok: true, result: "Source: https://example.com/apps" });
+
+  await ask("Cookie", "Research caregiving apps.");
+
+  expect(execute.mock.calls.map(([action]) => action.type)).toEqual(["web_search"]);
+  expect(getState().approvals).toEqual([]);
+});
