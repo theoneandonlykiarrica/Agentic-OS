@@ -27,3 +27,6 @@ export function asksForDirection(text: string) {
     )
   );
 }
+
+export const NOTION_REPORT_NUDGE =
+  "Your notion_create_page block was cut off, so nothing ran. Do not send a page action. Write the complete report as plain text in your reply (every finding, detail and source link); once it is verified it is published to Notion for you.";

@@ -23,7 +23,12 @@ import { isEmailReadRequest, recentEmailQuery } from "./email-workflow";
 import { buildSharedConversationMemory } from "./memory";
 import { trace } from "./trace";
 import { mergeNotionActions, notionUrlFrom, prepareNotionParams } from "./notion-deliverable";
-import { CONTINUE_NUDGE, INVALID_BLOCK_NUDGE, needsContinuation } from "./continuation";
+import {
+  CONTINUE_NUDGE,
+  INVALID_BLOCK_NUDGE,
+  NOTION_REPORT_NUDGE,
+  needsContinuation,
+} from "./continuation";
 
 const timedExecute = async (a: Parameters<typeof execute>[0]) => {
   const r = await timed(
@@ -586,7 +591,13 @@ The user has been idle in this chat. Start a conversation only if you have a con
       taskId: opts.taskId,
       message: "Asked to resend an action block that was not valid JSON",
     });
-    return ask(agentId, `${TOOL_PREFIX} ${INVALID_BLOCK_NUDGE}`, next({ nudges: nudges + 1 }));
+    const reportInstead =
+      !!opts.taskId && st.settings.autonomousResearch && /notion_create_page/.test(text);
+    return ask(
+      agentId,
+      `${TOOL_PREFIX} ${reportInstead ? NOTION_REPORT_NUDGE : INVALID_BLOCK_NUDGE}`,
+      next({ nudges: nudges + 1 }),
+    );
   }
   if (
     canNudge &&
@@ -606,6 +617,45 @@ The user has been idle in this chat. Start a conversation only if you have a con
 }
 
 export const TOOL_PREFIX = "[tool result]";
+
+/** Publishes a verified task report written in prose, so a final step doesn't depend on the model emitting long JSON. */
+export async function publishTaskReport(
+  agentId: AgentId,
+  taskId: string,
+  title: string,
+  body: string,
+): Promise<boolean> {
+  const st = getState();
+  const task = st.tasks.find((t) => t.id === taskId);
+  const root = task?.parentId ? st.tasks.find((t) => t.id === task.parentId) : task;
+  const destination = st.notionAgentPages?.[agentId] || st.settings.notionParentId;
+  if (!root || root.deliverableUrl || !destination || !st.settings.autonomousResearch) return false;
+  const prepared = prepareNotionParams({ title, body }, "");
+  if (!prepared.ok) {
+    trace({ kind: "notion", agent: agentId, taskId, message: `Rejected thin report: ${title}` });
+    return false;
+  }
+  const r = await timedExecute({
+    agent: agentId,
+    type: "notion_create_page",
+    summary: `Publish "${title}"`,
+    params: { ...prepared.params, parentId: destination },
+  });
+  trace({
+    kind: "notion",
+    agent: agentId,
+    taskId,
+    message: r.ok ? `Published "${title}" from the verified task findings` : `Failed: ${title}`,
+    detail: r.result,
+  });
+  if (!r.ok) return false;
+  const url = notionUrlFrom(r.result) ?? "published";
+  setState((s) => ({
+    ...s,
+    tasks: s.tasks.map((t) => (t.id === root.id ? { ...t, deliverableUrl: url } : t)),
+  }));
+  return true;
+}
 
 /** Called after you approve an action: runs it and tells the agent how it went. */
 export async function runApproved(a: Approval) {

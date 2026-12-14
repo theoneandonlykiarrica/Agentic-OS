@@ -1,4 +1,4 @@
-import { ask, registerTaskRunner } from "./runtime";
+import { TOOL_PREFIX, ask, publishTaskReport, registerTaskRunner } from "./runtime";
 import { trace } from "./trace";
 import { modelForAgent, streamChat } from "./llm";
 import { routeIntent } from "./router-intent";
@@ -83,6 +83,38 @@ function missingNotionPage(task: Task) {
   return "No Notion page was created, so this is not done. Emit one notion_create_page action now, in a fence labelled exactly action, with the complete report (all findings and source links) in params.body.";
 }
 
+const proseOf = (text: string) =>
+  text
+    .replace(/```[\s\S]*?(?:```|$)/g, "")
+    .split("\n\n")
+    .filter((p) => p.trim() && !p.startsWith(TOOL_PREFIX))
+    .join("\n\n")
+    .trim();
+
+// Builds the Notion report from every step's verified findings and publishes it.
+async function publishFindings(task: Task) {
+  const root = getTask(task.parentId ?? task.id) ?? task;
+  const steps = task.parentId
+    ? getState()
+        .tasks.filter((t) => t.parentId === task.parentId)
+        .sort((a, b) => a.at - b.at)
+    : [task];
+  const sections = steps
+    .map((s) => [s.title, proseOf(s.result ?? "")] as const)
+    .filter(([, text]) => text)
+    .map(([title, text]) => (steps.length > 1 ? `## ${title}\n\n${text}` : text));
+  const urls = [
+    ...new Set(steps.flatMap((s) => (s.result ?? "").match(/https?:\/\/[^\s)\]>"'`]+/g) ?? [])),
+  ];
+  const body = [
+    ...sections,
+    urls.length ? `## Sources\n\n${urls.map((u) => `- ${u}`).join("\n")}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  return publishTaskReport(taskAgent(task), task.id, root.title, body);
+}
+
 function getTask(taskId: string) {
   return getState().tasks.find((task) => task.id === taskId);
 }
@@ -109,7 +141,9 @@ function assignmentPrompt(task: Task, attempt: number, feedback: string, context
     context ? `Work completed so far:\n${context.slice(-12_000)}` : "",
     attempt > 1 ? `Evaluator feedback from the previous attempt:\n${feedback}` : "",
     finalStage
-      ? "If the deliverable is a Notion page, publish it exactly once with notion_create_page and put the complete report (all findings, details and source links) in params.body. Do not use placeholder text or image URLs you have not verified."
+      ? getState().settings.autonomousResearch
+        ? "If the deliverable is a Notion page, write the complete report as plain text in your reply (all findings, details and source links). It is published to Notion for you once verified, so do not send a notion_create_page action. Do not use placeholder text or image URLs you have not verified."
+        : "If the deliverable is a Notion page, publish it exactly once with notion_create_page and put the complete report (all findings, details and source links) in params.body. Do not use placeholder text or image URLs you have not verified."
       : "Do not publish to Notion or produce the final deliverable in this step. Write this step's findings in full in your reply so the next step can use them.",
     "If you need information, emit the action block now instead of saying you will look it up.",
     "Work on the assignment now. Follow the existing approval process for any action that requires approval. Report concrete results and evidence for each acceptance criterion. Do not claim completion without evidence.",
@@ -251,7 +285,8 @@ async function continueUntilTerminal(
       });
       return "failed";
     }
-    const missingPage = result.passed ? missingNotionPage(getTask(taskId) ?? task) : "";
+    let missingPage = result.passed ? missingNotionPage(getTask(taskId) ?? task) : "";
+    if (missingPage && (await publishFindings(getTask(taskId) ?? task))) missingPage = "";
     if (result.passed && !missingPage) {
       moveTask(taskId, "completed", {
         result: work,
@@ -399,7 +434,9 @@ async function runParent(task: Task): Promise<TaskStatus> {
     });
     return "failed";
   }
-  const parentMissingPage = initialEvaluation.passed ? missingNotionPage(task) : "";
+  let parentMissingPage = initialEvaluation.passed ? missingNotionPage(task) : "";
+  if (parentMissingPage && (await publishFindings(getTask(task.id) ?? task)))
+    parentMissingPage = "";
   if (initialEvaluation.passed && !parentMissingPage) {
     moveTask(task.id, "completed", {
       progress: "Acceptance criteria validated; final deliverable produced.",

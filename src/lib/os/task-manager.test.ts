@@ -1,11 +1,17 @@
 import { vi } from "vitest";
 
-const { ask, streamChat } = vi.hoisted(() => ({
+const { ask, streamChat, publishTaskReport } = vi.hoisted(() => ({
   ask: vi.fn(),
   streamChat: vi.fn(),
+  publishTaskReport: vi.fn(),
 }));
 
-vi.mock("./runtime", () => ({ ask, registerTaskRunner: vi.fn() }));
+vi.mock("./runtime", () => ({
+  TOOL_PREFIX: "[tool result]",
+  ask,
+  publishTaskReport,
+  registerTaskRunner: vi.fn(),
+}));
 vi.mock("./llm", () => ({
   modelForAgent: () => "local-model",
   streamChat,
@@ -42,6 +48,7 @@ beforeEach(() => {
   }));
   ask.mockReset();
   streamChat.mockReset();
+  publishTaskReport.mockReset().mockResolvedValue(false);
 });
 
 test("continues after an unsuccessful evaluation and completes only with exact evidence", async () => {
@@ -141,4 +148,37 @@ test("a Notion deliverable step is not completed until a page is actually publis
   expect(status).toBe("failed");
   expect(getState().tasks[0]?.error).toContain("No Notion page was created");
   expect(ask.mock.calls.at(-1)?.[1]).toContain("No Notion page was created");
+});
+
+test("a verified Notion report written in prose is published from the findings", async () => {
+  setState((state) => ({
+    ...state,
+    tasks: [{ ...structuredClone(assignment), title: "Publish report to Notion" }],
+  }));
+  publishTaskReport.mockImplementation(async (_agent, taskId: string) => {
+    setState((s) => ({
+      ...s,
+      tasks: s.tasks.map((t) =>
+        t.id === taskId ? { ...t, deliverableUrl: "https://notion.so/x" } : t,
+      ),
+    }));
+    return true;
+  });
+  ask.mockResolvedValue({
+    id: "reply",
+    role: "assistant",
+    content:
+      'Finding A: CareZone shares calendars. https://example.com/a\n\n```action\n{"type":"notion_create_page","params":{"title":"R","body":"cut',
+    at: 1,
+  });
+  streamChat.mockResolvedValue(evaluation("complete", "Finding A: CareZone shares calendars."));
+
+  const status = await runTask("assignment");
+
+  expect(status).toBe("completed");
+  const [, , title, body] = publishTaskReport.mock.calls[0]!;
+  expect(title).toBe("Publish report to Notion");
+  expect(body).toContain("Finding A: CareZone shares calendars.");
+  expect(body).toContain("- https://example.com/a");
+  expect(body).not.toContain("notion_create_page");
 });
