@@ -95,3 +95,9 @@ test("evaluation evidence tolerates markdown, whitespace and ellipses but not in
     )?.passed,
   ).toBe(true);
 });
+
+test("evaluator JSON with a raw line break inside the evidence is still read", () => {
+  const raw =
+    '{"decision":"complete","checks":[{"criterion":"List apps","pass":true,"evidence":"CareZone\nCaring Village"}],"feedback":""}';
+  expect(parseTaskEvaluation(raw, ["List apps"], "CareZone\nCaring Village")?.passed).toBe(true);
+});

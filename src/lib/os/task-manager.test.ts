@@ -182,3 +182,20 @@ test("a verified Notion report written in prose is published from the findings",
   expect(body).toContain("- https://example.com/a");
   expect(body).not.toContain("notion_create_page");
 });
+
+test("an evaluator reply that is not valid JSON is asked for again instead of failing the task", async () => {
+  ask.mockResolvedValue({
+    id: "reply",
+    role: "assistant",
+    content: "Finding A: public source https://example.com/a.",
+    at: 1,
+  });
+  streamChat
+    .mockResolvedValueOnce('{"decision":"complete","checks":[{"criterion":"x","evidence":"cut')
+    .mockResolvedValueOnce(
+      evaluation("complete", "Finding A: public source https://example.com/a."),
+    );
+
+  expect(await runTask("assignment")).toBe("completed");
+  expect(streamChat).toHaveBeenCalledTimes(2);
+});

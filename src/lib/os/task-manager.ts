@@ -156,25 +156,35 @@ async function evaluate(task: Task, work: string) {
   const criteria = task.acceptanceCriteria ?? [];
   const agent = taskAgent(task);
   const state = getState();
-  const raw = await streamChat({
-    url: state.settings.ollamaUrl,
-    model: modelForAgent(state.settings, agent),
-    system:
-      'You are an independent acceptance evaluator. Evaluate only the supplied work against the exact criteria. A claim that something is done is not evidence. Return exactly one check per supplied criterion, in the same order, copying the criterion text exactly; do not add criteria of your own. For each criterion, quote a short exact substring from the supplied work as evidence; if none supports it, mark it false. Do not invent evidence. Return only JSON with shape {"decision":"complete"|"continue"|"blocked","checks":[{"criterion":"exact criterion","pass":true|false,"evidence":"exact quote or empty"}],"feedback":"specific next action or blocker"}. Use complete only when every criterion has direct evidence.',
-    history: [
+  const request = JSON.stringify({
+    objective: task.objective || task.title,
+    criteria,
+    work: work.slice(-18_000),
+  });
+  const callEvaluator = (history: { role: "user" | "assistant"; content: string }[]) =>
+    streamChat({
+      url: state.settings.ollamaUrl,
+      model: modelForAgent(state.settings, agent),
+      system:
+        'You are an independent acceptance evaluator. Evaluate only the supplied work against the exact criteria. A claim that something is done is not evidence. Return exactly one check per supplied criterion, in the same order, copying the criterion text exactly; do not add criteria of your own. For each criterion, quote a short exact substring (under 150 characters, on one line) from the supplied work as evidence; if none supports it, mark it false. Do not invent evidence. Return only JSON with shape {"decision":"complete"|"continue"|"blocked","checks":[{"criterion":"exact criterion","pass":true|false,"evidence":"exact quote or empty"}],"feedback":"specific next action or blocker"}. Use complete only when every criterion has direct evidence.',
+      history,
+      onToken: () => {},
+      track: { kind: "eval", agent, label: "Task acceptance" },
+    });
+  let raw = await callEvaluator([{ role: "user", content: request }]);
+  let result = parseTaskEvaluation(raw, criteria, work);
+  if (!result) {
+    raw = await callEvaluator([
+      { role: "user", content: request },
+      { role: "assistant", content: raw },
       {
         role: "user",
-        content: JSON.stringify({
-          objective: task.objective || task.title,
-          criteria,
-          work: work.slice(-18_000),
-        }),
+        content:
+          "That was not valid JSON. Reply again with only the JSON object, keeping each evidence quote under 150 characters and on one line.",
       },
-    ],
-    onToken: () => {},
-    track: { kind: "eval", agent, label: "Task acceptance" },
-  });
-  const result = parseTaskEvaluation(raw, criteria, work);
+    ]);
+    result = parseTaskEvaluation(raw, criteria, work);
+  }
   trace({
     kind: "eval",
     agent,

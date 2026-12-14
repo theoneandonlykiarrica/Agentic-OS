@@ -1,3 +1,4 @@
+import { parseLooseJson } from "./parse";
 import type { AgentId } from "./agents";
 import type { Task, TaskStatus } from "./store";
 
@@ -153,7 +154,7 @@ export function parseTaskEvaluation(
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw.slice(start, end + 1));
+    parsed = parseLooseJson(raw.slice(start, end + 1));
   } catch {
     return null;
   }
