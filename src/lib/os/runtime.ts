@@ -629,7 +629,8 @@ export async function publishTaskReport(
   const task = st.tasks.find((t) => t.id === taskId);
   const root = task?.parentId ? st.tasks.find((t) => t.id === task.parentId) : task;
   const destination = st.notionAgentPages?.[agentId] || st.settings.notionParentId;
-  if (!root || root.deliverableUrl || !destination || !st.settings.autonomousResearch) return false;
+  // With no page set in Settings, the server falls back to NOTION_PARENT_PAGE_ID from .env.
+  if (!root || root.deliverableUrl || !st.settings.autonomousResearch) return false;
   const prepared = prepareNotionParams({ title, body }, "");
   if (!prepared.ok) {
     trace({ kind: "notion", agent: agentId, taskId, message: `Rejected thin report: ${title}` });
@@ -639,7 +640,7 @@ export async function publishTaskReport(
     agent: agentId,
     type: "notion_create_page",
     summary: `Publish "${title}"`,
-    params: { ...prepared.params, parentId: destination },
+    params: { ...prepared.params, ...(destination ? { parentId: destination } : {}) },
   });
   trace({
     kind: "notion",
