@@ -1,0 +1,74 @@
+// Extracts structured blocks (action / handoff / note) from model output.
+export interface Parsed {
+  text: string;
+  actions: { type: string; summary: string; params: Record<string, unknown> }[];
+  handoffs: { to: string; message: string }[];
+  notes: { title: string; body: string }[];
+  plans: {
+    goal: string;
+    steps: string[];
+    acceptanceCriteria: string[];
+    constraints: string[];
+    deliverable: string;
+  }[];
+  lessons: string[];
+  projects: { name: string; status: string; summary: string; stack: string; next: string[] }[];
+  invalidBlocks: number;
+}
+export function parseBlocks(raw: string): Parsed {
+  const out: Parsed = {
+    text: raw,
+    actions: [],
+    handoffs: [],
+    notes: [],
+    projects: [],
+    plans: [],
+    lessons: [],
+    invalidBlocks: 0,
+  };
+  const re = /```(action|handoff|note|project|plan|lesson)\s*\n([\s\S]*?)```/g;
+  out.text = raw
+    .replace(re, (_m, kind: string, body: string) => {
+      try {
+        const j = JSON.parse(body.trim());
+        if (kind === "action" && typeof j.type === "string")
+          out.actions.push({
+            type: j.type,
+            summary: String(j.summary ?? j.type),
+            params: j.params ?? {},
+          });
+        if (kind === "handoff" && typeof j.to === "string")
+          out.handoffs.push({ to: j.to, message: String(j.message ?? "") });
+        if (kind === "note" && typeof j.title === "string")
+          out.notes.push({ title: j.title, body: String(j.body ?? "") });
+        if (kind === "plan" && Array.isArray(j.steps))
+          out.plans.push({
+            goal: String(j.goal ?? ""),
+            steps: j.steps.map(String).filter(Boolean),
+            acceptanceCriteria: Array.isArray(j.acceptanceCriteria)
+              ? j.acceptanceCriteria.map(String).filter(Boolean)
+              : [],
+            constraints: Array.isArray(j.constraints)
+              ? j.constraints.map(String).filter(Boolean)
+              : [],
+            deliverable: String(j.deliverable ?? ""),
+          });
+        if (kind === "lesson" && typeof j.lesson === "string" && j.lesson.trim())
+          out.lessons.push(j.lesson.trim());
+        if (kind === "project" && typeof j.name === "string")
+          out.projects.push({
+            name: j.name,
+            status: String(j.status ?? "active"),
+            summary: String(j.summary ?? ""),
+            stack: String(j.stack ?? ""),
+            next: Array.isArray(j.next) ? j.next.map(String) : [],
+          });
+      } catch {
+        out.invalidBlocks += 1;
+        return "";
+      }
+      return "";
+    })
+    .trim();
+  return out;
+}

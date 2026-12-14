@@ -1,0 +1,410 @@
+import { ask } from "./runtime";
+import { modelForAgent, streamChat } from "./llm";
+import { routeIntent } from "./router-intent";
+import { getState, setState, type Task, type TaskStatus } from "./store";
+import { parseTaskEvaluation, taskCanRun, transitionTask } from "./task-core";
+
+const MAX_ATTEMPTS = 3;
+const activeTasks = new Set<string>();
+const cancelledTasks = new Set<string>();
+const taskControllers = new Map<string, AbortController>();
+
+function updateTask(taskId: string, patch: Partial<Task>) {
+  setState((state) => ({
+    ...state,
+    tasks: state.tasks.map((task) => (task.id === taskId ? { ...task, ...patch } : task)),
+  }));
+}
+
+function moveTask(taskId: string, status: TaskStatus, patch: Partial<Task> = {}) {
+  setState((state) => ({
+    ...state,
+    tasks: state.tasks.map((task) => {
+      if (task.id !== taskId) return task;
+      return transitionTask(task, status, patch) ?? task;
+    }),
+  }));
+}
+
+function getTask(taskId: string) {
+  return getState().tasks.find((task) => task.id === taskId);
+}
+
+function isCancelled(taskId: string) {
+  return cancelledTasks.has(taskId) || getTask(taskId)?.status === "cancelled";
+}
+
+function taskAgent(task: Task) {
+  return task.agent ?? routeIntent(task.objective || task.title);
+}
+
+function assignmentPrompt(task: Task, attempt: number, feedback: string, context: string) {
+  return [
+    `Task objective: ${task.objective || task.title}`,
+    task.constraints?.length ? `Constraints:\n- ${task.constraints.join("\n- ")}` : "",
+    task.deliverable ? `Expected deliverable: ${task.deliverable}` : "",
+    `Acceptance criteria:\n- ${(task.acceptanceCriteria ?? []).join("\n- ")}`,
+    context ? `Verified work already completed by subtasks:\n${context}` : "",
+    attempt > 1 ? `Evaluator feedback from the previous attempt:\n${feedback}` : "",
+    "Work on the assignment now. Follow the existing approval process for any action that requires approval. Report concrete results and evidence for each acceptance criterion. Do not claim completion without evidence.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+async function evaluate(task: Task, work: string) {
+  const criteria = task.acceptanceCriteria ?? [];
+  const agent = taskAgent(task);
+  const state = getState();
+  const raw = await streamChat({
+    url: state.settings.ollamaUrl,
+    model: modelForAgent(state.settings, agent),
+    system:
+      'You are an independent acceptance evaluator. Evaluate only the supplied work against the exact criteria. A claim that something is done is not evidence. For each criterion, quote a short exact substring from the supplied work as evidence; if none supports it, mark it false. Do not invent evidence. Return only JSON with shape {"decision":"complete"|"continue"|"blocked","checks":[{"criterion":"exact criterion","pass":true|false,"evidence":"exact quote or empty"}],"feedback":"specific next action or blocker"}. Use complete only when every criterion has direct evidence.',
+    history: [
+      {
+        role: "user",
+        content: JSON.stringify({
+          objective: task.objective || task.title,
+          criteria,
+          work: work.slice(-18_000),
+        }),
+      },
+    ],
+    onToken: () => {},
+    track: { kind: "eval", agent, label: "Task acceptance" },
+  });
+  return parseTaskEvaluation(raw, criteria, work);
+}
+
+async function continueUntilTerminal(
+  task: Task,
+  initialWork: string,
+  initialFeedback = "",
+): Promise<TaskStatus> {
+  const taskId = task.id;
+  const startingAttempts = task.attempts ?? 0;
+  let work = initialWork;
+  let feedback = initialFeedback;
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    if (isCancelled(taskId)) return "cancelled";
+    const current = getTask(taskId);
+    if (!current) return "failed";
+    if (current.status === "evaluating")
+      moveTask(taskId, "executing", {
+        progress: `Continuing after evaluation (attempt ${attempt + 1} of ${MAX_ATTEMPTS}).`,
+      });
+    updateTask(taskId, {
+      attempts: startingAttempts + attempt,
+      started: true,
+      error: "",
+    });
+
+    const approvalIds = new Set(getState().approvals.map((approval) => approval.id));
+    const controller = taskControllers.get(taskId);
+    const response = await ask(taskAgent(task), assignmentPrompt(task, attempt, feedback, work), {
+      from: "Task Manager",
+      taskExecution: true,
+      taskId,
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (isCancelled(taskId)) return "cancelled";
+    if (/I can't reach your local model at/i.test(response.content)) {
+      moveTask(taskId, "failed", {
+        result: response.content,
+        error: "The local model could not be reached.",
+        progress: "Execution failed before evaluation.",
+      });
+      return "failed";
+    }
+
+    work = [work, response.content].filter(Boolean).join("\n\n");
+    const pending = getState().approvals.filter(
+      (approval) => !approvalIds.has(approval.id) && approval.status === "pending",
+    );
+    if (pending.length) {
+      const approvalList = pending.map((approval) => approval.summary).join("; ");
+      moveTask(taskId, "blocked", {
+        result: work,
+        error: `Waiting for your approval: ${approvalList}`,
+        progress: "Execution paused at an approval checkpoint.",
+      });
+      return "blocked";
+    }
+
+    moveTask(taskId, "evaluating", {
+      result: work,
+      progress: `Evaluating acceptance criteria (attempt ${attempt} of ${MAX_ATTEMPTS}).`,
+    });
+    let result;
+    try {
+      result = await evaluate(task, work);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      moveTask(taskId, "failed", {
+        error: `Acceptance evaluation failed: ${message}`,
+        progress: "Could not verify the task; it was not marked complete.",
+      });
+      return "failed";
+    }
+    if (isCancelled(taskId)) return "cancelled";
+    if (!result) {
+      moveTask(taskId, "failed", {
+        error: "The evaluator returned invalid structured output.",
+        progress: "Could not verify the task; it was not marked complete.",
+      });
+      return "failed";
+    }
+    if (result.passed) {
+      moveTask(taskId, "completed", {
+        result: work,
+        progress: "All acceptance criteria passed with evidence from the work.",
+        error: "",
+      });
+      return "completed";
+    }
+    if (result.decision === "blocked") {
+      moveTask(taskId, "blocked", {
+        result: work,
+        error: result.feedback || "The evaluator found an unresolved blocker.",
+        progress: "Execution paused for human input.",
+      });
+      return "blocked";
+    }
+    if (attempt === MAX_ATTEMPTS) {
+      moveTask(taskId, "failed", {
+        result: work,
+        error: result.feedback || "Acceptance criteria were not met within the attempt limit.",
+        progress: "Stopped after the bounded continuation limit.",
+      });
+      return "failed";
+    }
+    feedback = result.feedback || "Address every criterion that lacks direct evidence.";
+  }
+  return "failed";
+}
+
+async function runLeaf(task: Task, context = ""): Promise<TaskStatus> {
+  if (!task.acceptanceCriteria?.length) {
+    moveTask(task.id, "blocked", {
+      error: "Add explicit acceptance criteria before execution.",
+      progress: "Waiting for acceptance criteria.",
+    });
+    return "blocked";
+  }
+  if (task.status === "queued")
+    moveTask(task.id, "planning", { progress: "Reviewing assignment." });
+  if (isCancelled(task.id)) return "cancelled";
+  const latest = getTask(task.id);
+  if (latest?.status === "planning")
+    moveTask(task.id, "executing", { progress: "Executing the assignment." });
+  return continueUntilTerminal(task, task.result ?? context, context);
+}
+
+async function runParent(task: Task): Promise<TaskStatus> {
+  if (!task.acceptanceCriteria?.length) {
+    moveTask(task.id, "blocked", {
+      error: "Add explicit acceptance criteria before execution.",
+      progress: "Waiting for acceptance criteria.",
+    });
+    return "blocked";
+  }
+  moveTask(task.id, "planning", { progress: "Preparing the assigned work and subtasks." });
+  if (isCancelled(task.id)) return "cancelled";
+  moveTask(task.id, "executing", { progress: "Subtasks created and assigned; delegated tasks executing." });
+
+  const allChildren = () =>
+    getState()
+      .tasks.filter((child) => child.parentId === task.id)
+      .sort((a, b) => a.at - b.at);
+  while (allChildren().some((child) => child.status !== "completed")) {
+    if (isCancelled(task.id)) return "cancelled";
+    const ready = allChildren().filter((child) => {
+      if (child.status === "completed") return false;
+      const latestTasks = getState().tasks;
+      return (child.dependsOn ?? []).every((dependencyId) =>
+        latestTasks.some(
+          (dependency) => dependency.id === dependencyId && dependency.status === "completed",
+        ),
+      );
+    });
+    if (!ready.length) {
+      const pending = allChildren().find((child) => child.status !== "completed");
+      moveTask(task.id, "blocked", {
+        error: `Subtask "${pending?.title ?? "unknown"}" is waiting for an incomplete dependency.`,
+        progress: "Waiting for a prerequisite subtask.",
+      });
+      return "blocked";
+    }
+    const controller = taskControllers.get(task.id);
+    const results = await Promise.all(
+      ready.map(async (child) => {
+        if (controller) taskControllers.set(child.id, controller);
+        try {
+          return await runLeaf(child);
+        } finally {
+          if (controller) taskControllers.delete(child.id);
+        }
+      }),
+    );
+    for (let i = 0; i < ready.length; i += 1) {
+      const child = ready[i]!;
+      const result = results[i]!;
+      if (result !== "completed") {
+        moveTask(task.id, result === "failed" ? "failed" : "blocked", {
+          error: `Subtask "${child.title}" is ${result}. ${getTask(child.id)?.error ?? ""}`.trim(),
+          progress: "Parent task paused because a subtask is not complete.",
+        });
+        return result === "failed" ? "failed" : "blocked";
+      }
+      updateTask(task.id, { progress: `Delegated result received: ${child.title}` });
+    }
+  }
+
+  const completedChildren = getState().tasks.filter((child) => child.parentId === task.id);
+  const childWork = completedChildren
+    .map((child) => `Subtask: ${child.title}\n${child.result ?? ""}`)
+    .join("\n\n");
+  moveTask(task.id, "evaluating", {
+    result: childWork,
+    progress: "Parent execution resumed; results evaluated and synthesized.",
+  });
+  let initialEvaluation;
+  try {
+    initialEvaluation = await evaluate(task, childWork);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    moveTask(task.id, "failed", {
+      error: `Acceptance evaluation failed: ${message}`,
+      progress: "Could not verify the parent task; it was not marked complete.",
+    });
+    return "failed";
+  }
+  if (!initialEvaluation) {
+    moveTask(task.id, "failed", {
+      error: "The evaluator returned invalid structured output.",
+      progress: "Could not verify the parent task; it was not marked complete.",
+    });
+    return "failed";
+  }
+  if (initialEvaluation.passed) {
+    moveTask(task.id, "completed", {
+      progress: "Acceptance criteria validated; final deliverable produced.",
+      error: "",
+    });
+    return "completed";
+  }
+  if (initialEvaluation.decision === "blocked") {
+    moveTask(task.id, "blocked", {
+      error: initialEvaluation.feedback || "The evaluator found an unresolved blocker.",
+      progress: "Parent task paused for human input.",
+    });
+    return "blocked";
+  }
+  return continueUntilTerminal(task, childWork, initialEvaluation.feedback);
+}
+
+async function runTaskInternal(task: Task): Promise<TaskStatus> {
+  const hasChildren = getState().tasks.some((child) => child.parentId === task.id);
+  return hasChildren ? runParent(task) : runLeaf(task);
+}
+
+export async function runTask(taskId: string): Promise<TaskStatus> {
+  if (activeTasks.has(taskId)) return "executing";
+  const task = getTask(taskId);
+  if (!task || task.status !== "queued") return task?.status ?? "failed";
+  const unmetDependencies = (task.dependsOn ?? []).filter(
+    (dependencyId) =>
+      !getState().tasks.some(
+        (dependency) => dependency.id === dependencyId && dependency.status === "completed",
+      ),
+  );
+  if (unmetDependencies.length) {
+    moveTask(taskId, "blocked", {
+      error: "Waiting for prerequisite task(s) to complete.",
+      progress: "Execution paused until its dependencies are complete.",
+    });
+    return "blocked";
+  }
+  const taskIds = new Set([
+    taskId,
+    ...getState()
+      .tasks.filter((item) => item.parentId === taskId)
+      .map((item) => item.id),
+  ]);
+  const pendingApprovals = getState().approvals.filter(
+    (approval) => approval.taskId && taskIds.has(approval.taskId) && approval.status === "pending",
+  );
+  if (pendingApprovals.length) {
+    moveTask(taskId, "blocked", {
+      error: `Waiting for your approval: ${pendingApprovals.map((approval) => approval.summary).join("; ")}`,
+      progress: "Execution paused at an approval checkpoint.",
+    });
+    return "blocked";
+  }
+  activeTasks.add(taskId);
+  cancelledTasks.delete(taskId);
+  const controller = new AbortController();
+  taskControllers.set(taskId, controller);
+  try {
+    return await runTaskInternal(task);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const current = getTask(taskId);
+    if (current && !["cancelled", "completed"].includes(current.status)) {
+      moveTask(taskId, "failed", {
+        error: message,
+        progress: "Execution stopped after an unexpected error.",
+      });
+    }
+    return getTask(taskId)?.status ?? "failed";
+  } finally {
+    activeTasks.delete(taskId);
+    cancelledTasks.delete(taskId);
+    for (const [id, activeController] of taskControllers) {
+      if (activeController === controller) taskControllers.delete(id);
+    }
+  }
+}
+
+export function runReadyTasks(now = Date.now()) {
+  const state = getState();
+  const ready = state.tasks.filter((task) => taskCanRun(task, state.tasks, now));
+  for (const task of ready) void runTask(task.id);
+  return ready.length;
+}
+
+export function cancelTask(taskId: string) {
+  const task = getTask(taskId);
+  if (!task) return;
+  const descendants = getState().tasks.filter((item) => item.parentId === taskId);
+  for (const descendant of descendants) {
+    cancelledTasks.add(descendant.id);
+    moveTask(descendant.id, "cancelled", { progress: "Cancelled with the parent task." });
+  }
+  cancelledTasks.add(taskId);
+  taskControllers.get(taskId)?.abort();
+  moveTask(taskId, "cancelled", {
+    error: "",
+    progress: "Cancelled by the user.",
+  });
+}
+
+export async function retryTask(taskId: string): Promise<TaskStatus> {
+  const task = getTask(taskId);
+  if (!task || !["blocked", "failed", "cancelled"].includes(task.status)) {
+    return task?.status ?? "failed";
+  }
+  cancelledTasks.delete(taskId);
+  moveTask(taskId, "queued", {
+    error: "",
+    progress: "Queued for another execution attempt.",
+    executionEnabled: true,
+  });
+  for (const child of getState().tasks.filter((item) => item.parentId === taskId)) {
+    if (["blocked", "failed", "cancelled"].includes(child.status))
+      moveTask(child.id, "queued", { error: "", progress: "Queued for retry." });
+  }
+  return runTask(taskId);
+}

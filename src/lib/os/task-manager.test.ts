@@ -1,0 +1,105 @@
+import { vi } from "vitest";
+
+const { ask, streamChat } = vi.hoisted(() => ({
+  ask: vi.fn(),
+  streamChat: vi.fn(),
+}));
+
+vi.mock("./runtime", () => ({ ask }));
+vi.mock("./llm", () => ({
+  modelForAgent: () => "local-model",
+  streamChat,
+}));
+
+import { getState, setState, type Task } from "./store";
+import { runTask } from "./task-manager";
+
+const originalState = structuredClone(getState());
+const assignment: Task = {
+  id: "assignment",
+  title: "Research the topic",
+  objective: "Research the topic",
+  agent: "Cookie",
+  done: false,
+  status: "queued",
+  executionEnabled: true,
+  acceptanceCriteria: ["Include two sourced findings"],
+  at: 1,
+};
+
+const evaluation = (decision: string, evidence: string, pass = true) =>
+  JSON.stringify({
+    decision,
+    checks: [{ criterion: assignment.acceptanceCriteria![0], pass, evidence }],
+    feedback: "Add direct evidence for the criteria.",
+  });
+
+beforeEach(() => {
+  setState(() => ({
+    ...structuredClone(originalState),
+    tasks: [structuredClone(assignment)],
+    approvals: [],
+  }));
+  ask.mockReset();
+  streamChat.mockReset();
+});
+
+test("continues after an unsuccessful evaluation and completes only with exact evidence", async () => {
+  ask
+    .mockResolvedValueOnce({
+      id: "reply-1",
+      role: "assistant",
+      content: "I completed the research.",
+      at: 1,
+    })
+    .mockResolvedValueOnce({
+      id: "reply-2",
+      role: "assistant",
+      content:
+        "Finding A: public source https://example.com/a. Finding B: public source https://example.com/b.",
+      at: 2,
+    });
+  streamChat
+    .mockResolvedValueOnce(evaluation("continue", "not present in the work"))
+    .mockResolvedValueOnce(
+      evaluation("complete", "Finding A: public source https://example.com/a."),
+    );
+
+  const status = await runTask(assignment.id);
+
+  expect(status).toBe("completed");
+  expect(ask).toHaveBeenCalledTimes(2);
+  expect(getState().tasks[0]).toMatchObject({ status: "completed", done: true, attempts: 2 });
+  expect(ask.mock.calls[0]?.[2]).toMatchObject({ taskExecution: true, from: "Task Manager" });
+});
+
+test("blocks at a newly requested approval instead of evaluating or completing", async () => {
+  ask.mockImplementation(async () => {
+    setState((state) => ({
+      ...state,
+      approvals: [
+        {
+          id: "approval-1",
+          agent: "Cookie",
+          taskId: "assignment",
+          type: "send_email",
+          summary: "Send the report",
+          params: {},
+          status: "pending",
+          at: 2,
+        },
+      ],
+    }));
+    return { id: "reply", role: "assistant", content: "I can send the report.", at: 1 };
+  });
+
+  const status = await runTask(assignment.id);
+
+  expect(status).toBe("blocked");
+  expect(streamChat).not.toHaveBeenCalled();
+  expect(getState().tasks[0]).toMatchObject({
+    status: "blocked",
+    done: false,
+    error: "Waiting for your approval: Send the report",
+  });
+});

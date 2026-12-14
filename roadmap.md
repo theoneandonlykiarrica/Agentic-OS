@@ -1,0 +1,14 @@
+# Roadmap
+- [x] Natural-sounding offline voices (Kokoro TTS + Whisper STT)
+- [x] Hands-free "All right, y'all, what's going on?" check-in: agents with updates speak, others stay silent
+- [x] Web reading, Gmail, Google Calendar, Notion connected; MCP tools for Kelly
+- [ ] Twilio phone (blocked: you skipped the Twilio connect card; also needs TWILIO_PHONE_NUMBER)
+- [ ] OWNER_PASSCODE secret (blocked: you skipped the form; connected services stay locked until set)
+- [x] Rename agents: Kelly→Kelly, Sage→Stanley, Keisha→Keisha, Cookie→Cookie, Tyrone→Tyrone
+- [x] MCP Architect: draft MCP plan + tool schemas from service docs
+- [x] Self-hosted setup: setup script, self-renewing Google, offline MCP Architect
+- [x] Staff chatter: real agent-to-agent collaboration (separate agents, each with own persona/memory), shown in its own log
+- [x] Close gaps before moving local: .env auto-load, safe backup import, move checklist, dependency updates
+- [ ] Phone calls (Twilio) — waiting on you to connect Twilio
+- [x] Tests + evaluations everywhere: live metrics for each step, Evaluations page with scored test cases, more automated tests
+- [x] Upload PDFs, Word and text files for agents to read
