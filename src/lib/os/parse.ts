@@ -15,6 +15,28 @@ export interface Parsed {
   projects: { name: string; status: string; summary: string; stack: string; next: string[] }[];
   invalidBlocks: number;
 }
+// Small models put raw line breaks inside JSON strings or leave trailing commas; repair those before giving up.
+export function parseLooseJson(body: string): unknown {
+  const text = body.trim();
+  try {
+    return JSON.parse(text);
+  } catch {
+    let out = "";
+    let inString = false;
+    let escaped = false;
+    for (const ch of text) {
+      if (inString && !escaped && (ch === "\n" || ch === "\r" || ch === "\t")) {
+        out += ch === "\n" ? "\\n" : ch === "\t" ? "\\t" : "";
+        continue;
+      }
+      if (ch === '"' && !escaped) inString = !inString;
+      escaped = inString && ch === "\\" && !escaped;
+      out += ch;
+    }
+    return JSON.parse(out.replace(/,\s*([}\]])/g, "$1"));
+  }
+}
+
 export function parseBlocks(raw: string): Parsed {
   const out: Parsed = {
     text: raw,
@@ -31,7 +53,7 @@ export function parseBlocks(raw: string): Parsed {
     /```(?:(?!(?:action|handoff|plan|note|lesson|project)\b)[A-Za-z]+)?[ \t]*\n(\{[\s\S]*?\})\s*```/g,
     (m, body: string) => {
       try {
-        const j = JSON.parse(body.trim()) as {
+        const j = parseLooseJson(body) as {
           type?: unknown;
           params?: unknown;
           to?: unknown;
@@ -62,7 +84,8 @@ export function parseBlocks(raw: string): Parsed {
   out.text = inferred
     .replace(re, (_m, kind: string, body: string) => {
       try {
-        const j = JSON.parse(body.trim());
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const j = parseLooseJson(body) as any;
         if (kind === "action" && typeof j.type === "string")
           out.actions.push({
             type: j.type,

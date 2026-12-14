@@ -23,7 +23,7 @@ import { isEmailReadRequest, recentEmailQuery } from "./email-workflow";
 import { buildSharedConversationMemory } from "./memory";
 import { trace } from "./trace";
 import { mergeNotionActions, notionUrlFrom, prepareNotionParams } from "./notion-deliverable";
-import { CONTINUE_NUDGE, needsContinuation } from "./continuation";
+import { CONTINUE_NUDGE, INVALID_BLOCK_NUDGE, needsContinuation } from "./continuation";
 
 const timedExecute = async (a: Parameters<typeof execute>[0]) => {
   const r = await timed(
@@ -578,6 +578,15 @@ The user has been idle in this chat. Start a conversation only if you have a con
       message: "Asked for the full report after a thin Notion body",
     });
     return ask(agentId, notionResult, next({ nudges: nudges + 1 }));
+  }
+  if (canNudge && parsed.invalidBlocks && !parsed.actions.length && !parsed.handoffs.length) {
+    trace({
+      kind: "continue",
+      agent: agentId,
+      taskId: opts.taskId,
+      message: "Asked to resend an action block that was not valid JSON",
+    });
+    return ask(agentId, `${TOOL_PREFIX} ${INVALID_BLOCK_NUDGE}`, next({ nudges: nudges + 1 }));
   }
   if (
     canNudge &&

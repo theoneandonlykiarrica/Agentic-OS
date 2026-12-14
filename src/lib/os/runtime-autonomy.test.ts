@@ -293,3 +293,14 @@ test("web searches run without approval even when autonomy settings are off", as
   expect(execute.mock.calls.map(([action]) => action.type)).toEqual(["web_search"]);
   expect(getState().approvals).toEqual([]);
 });
+
+test("an action block with unrecoverable JSON gets one request to resend it", async () => {
+  streamChat
+    .mockResolvedValueOnce('Publishing.\n```action\n{"type":"web_search","params":{"query":\n```')
+    .mockResolvedValueOnce("CareZone and Lotsa Helping Hands lead the category.");
+
+  await ask("Cookie", "Research caregiving apps.");
+
+  expect(streamChat).toHaveBeenCalledTimes(2);
+  expect(String(streamChat.mock.calls[1]?.[0].history.at(-1)?.content)).toContain("not valid JSON");
+});

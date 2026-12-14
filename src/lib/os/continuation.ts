@@ -10,6 +10,9 @@ const PERMISSION =
 export const CONTINUE_NUDGE =
   "You described work you would do but did not emit an action block, so nothing ran. If you need a tool, emit it now in a fence labelled exactly action (```action then the JSON on the next line). Otherwise, give your complete final answer with the findings. Do not ask for permission to proceed.";
 
+export const INVALID_BLOCK_NUDGE =
+  "Your action block was not valid JSON, so nothing ran. Send it again as one fenced action block with valid JSON: put the whole value of each field on one line and write line breaks inside strings as \\n.";
+
 export function needsContinuation(parsed: ReturnType<typeof parseBlocks>) {
   if (parsed.actions.length || parsed.handoffs.length || parsed.plans.length) return false;
   return PROMISE.test(parsed.text) || PERMISSION.test(parsed.text);

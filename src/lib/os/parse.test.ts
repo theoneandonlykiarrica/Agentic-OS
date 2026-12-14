@@ -75,3 +75,11 @@ test("an action fenced with an arbitrary label such as fenced is recovered", () 
   );
   expect(parsed.actions.map((a) => a.type)).toEqual(["notion_create_page"]);
 });
+
+test("an action whose JSON has raw line breaks and a trailing comma is still recovered", () => {
+  const parsed = parseBlocks(
+    '```action\n{"type":"notion_create_page","summary":"Publish","params":{"title":"Report","body":"Line one\nLine two",},}\n```',
+  );
+  expect(parsed.invalidBlocks).toBe(0);
+  expect(parsed.actions[0]?.params).toEqual({ title: "Report", body: "Line one\nLine two" });
+});
