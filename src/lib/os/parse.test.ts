@@ -83,3 +83,16 @@ test("an action whose JSON has raw line breaks and a trailing comma is still rec
   expect(parsed.invalidBlocks).toBe(0);
   expect(parsed.actions[0]?.params).toEqual({ title: "Report", body: "Line one\nLine two" });
 });
+
+test("a fence labelled with an action type is recovered as that action", () => {
+  const parsed = parseBlocks(
+    'Searching.\n```web_search\n{"query": "CareZone features and pricing"}\n```',
+  );
+  expect(parsed.actions).toEqual([
+    {
+      type: "web_search",
+      summary: "web_search",
+      params: { query: "CareZone features and pricing" },
+    },
+  ]);
+});

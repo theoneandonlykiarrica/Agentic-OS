@@ -1,3 +1,4 @@
+import { ACTIONS } from "./actions";
 // Extracts structured blocks (action / handoff / note) from model output.
 export interface Parsed {
   text: string;
@@ -50,8 +51,8 @@ export function parseBlocks(raw: string): Parsed {
   };
   // Small models often fence a block as ```json (or bare ```); recover the ones whose shape is unambiguous.
   const inferred = raw.replace(
-    /```(?:(?!(?:action|handoff|plan|note|lesson|project)\b)[A-Za-z]+)?[ \t]*\n(\{[\s\S]*?\})\s*```/g,
-    (m, body: string) => {
+    /```((?:(?!(?:action|handoff|plan|note|lesson|project)\b)[A-Za-z_]+)?)[ \t]*\n(\{[\s\S]*?\})\s*```/g,
+    (m, label: string, body: string) => {
       try {
         const j = parseLooseJson(body) as {
           type?: unknown;
@@ -74,7 +75,13 @@ export function parseBlocks(raw: string): Parsed {
               : typeof j.goal === "string" && Array.isArray(j.steps)
                 ? "plan"
                 : null;
-        return kind ? "```" + kind + "\n" + body + "\n```" : m;
+        if (kind) return "```" + kind + "\n" + body + "\n```";
+        // ```web_search {"query":"..."}: the fence label is the action type and the JSON is its params.
+        if (label && label in ACTIONS && typeof j.type !== "string")
+          return (
+            "```action\n" + JSON.stringify({ type: label, summary: label, params: j }) + "\n```"
+          );
+        return m;
       } catch {
         return m;
       }
