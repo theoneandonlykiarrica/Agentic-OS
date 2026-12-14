@@ -134,6 +134,8 @@ export function joinThread(id: string, text: string) {
   void runThread(id);
 }
 
+type TeamContext = { board: string; findings: string; myTask?: string | undefined };
+
 async function agentTurn(
   t: Thread,
   me: AgentId,
@@ -142,7 +144,8 @@ async function agentTurn(
   forceFinalization = false,
   allowFinalization = true,
   signal?: AbortSignal,
-): Promise<{ msg: ThreadMsg; askedTo?: AgentId }> {
+  team?: TeamContext,
+): Promise<{ msg: ThreadMsg; askedTo?: AgentId; assignedTask?: string }> {
   const agent = getAgent(me)!;
   const st = getState();
   const others = t.participants.filter((p) => p !== me).map(nameOf);
@@ -167,10 +170,10 @@ ${coordinator ? nameOf(coordinator) : agent.name} coordinates. The coordinator a
           : `\n\nSTAFF ASSIGNMENT "${t.title}" with ${others.join(", ") || "your teammates"}${t.starter === "you" ? ", started by the user" : ""}.
 The active assignment is the user's request in this thread. Stay on it; ignore unrelated profile themes and do not introduce AI ethics, AI agents, or software topics unless the assignment calls for them.
 Speak ONLY as ${agent.name}. The coordinator is ${coordinator ? nameOf(coordinator) : agent.name}; only that person assigns work or delegates.
-If you are the coordinator, split the requested outcome into distinct work packages, assign each relevant teammate once using a handoff, then synthesize their results. Do not make teammates repeat the plan or each other's work.
-If you are not the coordinator, work only on the task explicitly assigned to you. Do not re-plan, re-delegate, or add unrelated suggestions. If no task was assigned, ask the coordinator one concise question and stop.
+If you are the coordinator, your first message is the team plan everyone follows. Put each teammate on its own line as "Name: task", ordered so later work builds on earlier findings (for example audiences before messaging), then hand off to the first teammate. After each report, hand off to the next teammate and name the earlier findings they should build on. Finally synthesize every report. Do not make teammates repeat the plan or each other's work.
+If you are not the coordinator, work only on the task assigned to you. Read the TEAM BOARD and TEAMMATES' FINDINGS: build on what teammates already found and credit them by name, research only what your task still needs, and never repeat their work, re-plan, or re-delegate.
 The coordinator must assign each teammate at most once in this huddle. Already assigned: ${alreadyAssigned.map(nameOf).join(", ") || "none"}.
-Use lookups for your assignment when useful, then base your report on the returned results. Include concrete findings, proposals, and source links where relevant. Keep each message under 120 words.
+Use lookups for your assignment when useful, then base your report on the returned results. Include concrete findings, proposals, and source links where relevant. Keep coordination messages short; a research report may be up to 350 words.
 SOURCE DEPTH: Do not stop after a search or with a bare reference list. Open promising result URLs with read_url, compare at least two relevant sources when available, distinguish verified facts from claims, and report concrete conclusions with links.
 Workers report findings in this thread and must not create Notion pages. The coordinator publishes one consolidated Notion page only after all work and handoffs are complete, then ends with ${"[DONE]"}. Autonomous research is ${st.settings.autonomousResearch ? "enabled" : "disabled"}: when enabled, public web lookups and that final Notion page run automatically; other writes still require approval. Never claim a page exists until you receive its tool result.`;
   const sys =
@@ -190,6 +193,9 @@ If you are the coordinator, use this page as parentId for the final consolidated
     (fallbackTask
       ? `\n\nAUTOMATIC WORK ASSIGNMENT: ${fallbackTask} Work independently, give concrete findings and source links where relevant, and return them to the coordinator. Do not ask for clarification and do not create a Notion page.`
       : "") +
+    (team && me === coordinator && !t.kind && !statusRequest
+      ? `\n\nTEAM BOARD (who is doing what, in order):\n${team.board}`
+      : "") +
     (forceFinalization
       ? statusRequest
         ? "\n\nFINAL STATUS SYNTHESIS REQUIRED: Gather only the updates actually reported in this thread. Clearly mark unavailable updates and unknowns. Do not invent progress or create a Notion page. End with [DONE]."
@@ -202,14 +208,30 @@ If you are the coordinator, use this page as parentId for the final consolidated
   }));
   // Small models ignore instructions buried in a long system prompt; repeat the assignment last.
   const coordinatorName = coordinator ? nameOf(coordinator) : "The coordinator";
-  if (fallbackTask)
+  const myTask = fallbackTask ?? team?.myTask;
+  const assignmentLine = myTask
+    ? `${coordinatorName} (coordinator) to ${agent.name}: Your assignment: ${myTask} Do it now and report concrete findings with source links.`
+    : "";
+  if (team && me !== coordinator && !t.kind && !statusRequest) {
+    // Workers get one focused brief: the request, who is doing what, and what teammates already found.
+    const request = [...t.messages].reverse().find((m) => m.from === "you")?.content ?? t.title;
     history = [
-      ...history,
       {
         role: "user" as const,
-        content: `${coordinatorName} (coordinator) to ${agent.name}: Your assignment: ${fallbackTask} Do it now and report concrete findings with source links.`,
+        content: [
+          `The user's request:\n${request.slice(0, 16000)}`,
+          `TEAM BOARD (who is doing what, in order):\n${team.board}`,
+          team.findings
+            ? `TEAMMATES' FINDINGS SO FAR (build on these; do not repeat them):\n${team.findings}`
+            : "No teammate has reported yet; you are first, so your findings will guide the others.",
+          assignmentLine,
+        ]
+          .filter(Boolean)
+          .join("\n\n---\n\n"),
       },
     ];
+  } else if (assignmentLine)
+    history = [...history, { role: "user" as const, content: assignmentLine }];
   let raw = "";
   let p: ReturnType<typeof parseBlocks>;
   const readResults: string[] = [];
@@ -445,7 +467,11 @@ If you are the coordinator, use this page as parentId for the final consolidated
         ],
     lessons: t.kind ? s.lessons : addLessons(s.lessons ?? [], me, p.lessons),
   }));
-  return { msg: { id: uid(), from: me, content, at: Date.now() }, ...(askedTo ? { askedTo } : {}) };
+  return {
+    msg: { id: uid(), from: me, content, at: Date.now() },
+    ...(askedTo ? { askedTo } : {}),
+    ...(askedTo && handoff?.message ? { assignedTask: handoff.message } : {}),
+  };
 }
 
 export async function runThread(id: string) {
@@ -473,6 +499,35 @@ export async function runThread(id: string) {
     );
     let queuedAssignment: { agent: AgentId; task: string } | undefined;
     const proseAssignments = new Map<AgentId, string>();
+    const tasks = new Map<AgentId, { task: string; done: boolean }>();
+    const teamFor = (thread: Thread, me: AgentId): TeamContext => {
+      const lead = coordinatorFor(thread);
+      const board = thread.participants
+        .filter((agent) => agent !== lead)
+        .map((agent) => {
+          const entry = tasks.get(agent);
+          const task = entry?.task ?? proseAssignments.get(agent) ?? "not assigned yet";
+          const status = !entry
+            ? "up next"
+            : entry.done
+              ? "done"
+              : agent === me
+                ? "you, working now"
+                : "assigned";
+          return `- ${nameOf(agent)}: ${task} (${status})`;
+        })
+        .join("\n");
+      const since = thread.messages.map((m) => m.from).lastIndexOf("you");
+      const findings = thread.messages
+        .slice(since + 1)
+        .filter((m) => m.from !== "you" && m.from !== lead && m.from !== me)
+        .map((m) => {
+          const task = tasks.get(m.from as AgentId)?.task;
+          return `${nameOf(m.from)}${task ? ` (${task.slice(0, 140)})` : ""}:\n${m.content.slice(0, 2000)}`;
+        })
+        .join("\n\n");
+      return { board, findings, myTask: tasks.get(me)?.task };
+    };
     let forceFinalization = false;
     let finalizationAttempted = false;
     for (;;) {
@@ -501,6 +556,7 @@ export async function runThread(id: string) {
           finalizing,
           allWorkComplete,
           controller.signal,
+          teamFor(t, me),
         );
       } catch (e) {
         if (cancelled.has(id) || controller.signal.aborted) return;
@@ -516,7 +572,24 @@ export async function runThread(id: string) {
       }
       if (cancelled.has(id)) break;
       askedTo = r.askedTo;
-      if (askedTo) assigned.push(askedTo);
+      if (me === currentCoordinator && !t.kind) {
+        const workers = t.participants
+          .filter((agent) => agent !== currentCoordinator)
+          .map((agent) => ({ id: agent, name: nameOf(agent) }));
+        for (const [agent, task] of parseProseAssignments(r.msg.content, workers))
+          if (!proseAssignments.has(agent)) proseAssignments.set(agent, task);
+      }
+      if (askedTo) {
+        assigned.push(askedTo);
+        tasks.set(askedTo, {
+          task: proseAssignments.get(askedTo) ?? r.assignedTask ?? "the task in the handoff above",
+          done: false,
+        });
+      }
+      if (me !== currentCoordinator) {
+        const entry = tasks.get(me);
+        tasks.set(me, { task: entry?.task ?? fallbackTask ?? "their own findings", done: true });
+      }
       const pendingWorkers = t.participants.filter(
         (agent) =>
           agent !== currentCoordinator && !assigned.includes(agent) && !previousWorkers.has(agent),
@@ -534,11 +607,6 @@ export async function runThread(id: string) {
         continue;
       }
       if (me === currentCoordinator && !askedTo && !t.kind) {
-        const workers = t.participants
-          .filter((agent) => agent !== currentCoordinator)
-          .map((agent) => ({ id: agent, name: nameOf(agent) }));
-        for (const [agent, task] of parseProseAssignments(r.msg.content, workers))
-          if (!proseAssignments.has(agent)) proseAssignments.set(agent, task);
         const nextWorker = [
           ...requestedWorkers,
           ...proseAssignments.keys(),
@@ -560,6 +628,7 @@ export async function runThread(id: string) {
             (!statusOnly && proseAssignments.get(nextWorker)) ||
             fallbackWorkPackage(nextWorker, statusOnly);
           queuedAssignment = { agent: nextWorker, task };
+          tasks.set(nextWorker, { task, done: false });
           trace({
             kind: "handoff",
             agent: currentCoordinator ?? undefined,
@@ -593,6 +662,7 @@ export async function runThread(id: string) {
           true,
           true,
           controller.signal,
+          teamFor(t, coordinator),
         );
         t = getThread(id);
         if (t && !cancelled.has(id)) {

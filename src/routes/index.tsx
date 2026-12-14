@@ -96,7 +96,8 @@ function Home() {
       !conversationMode &&
       matched.length > 1 &&
       (statusRequest ||
-        /(\bhey\b|\bhi\b|\bmorning\b)\s+(team|everyone)|\beveryone\b|\ball agents\b|\bteam\b|who can help|project/i.test(
+        trimmed.length > 600 ||
+        /(\bhey\b|\bhi\b|\bmorning\b)\s+(team|everyone)|\beveryone\b|\ball agents\b|\bteam\b|who can help|project|delegat|yourselves|divide the work/i.test(
           trimmed,
         ));
     // Team chat is where you assign work and check in; the staff coordinate it in Staff chatter

@@ -59,6 +59,13 @@ export async function streamChat(opts: {
   }
 }
 
+/** Ollama defaults to a 4k context and silently drops the start of longer prompts (the instructions). */
+export function contextSizeFor(system: string, history: { content: string }[]) {
+  const chars = system.length + history.reduce((n, m) => n + m.content.length, 0);
+  const needed = Math.ceil(chars / 3.5) + 1500;
+  return Math.min(32768, Math.max(4096, Math.ceil(needed / 2048) * 2048));
+}
+
 async function streamInner(
   opts: Parameters<typeof streamChat>[0],
   onFirst: () => void,
@@ -71,6 +78,7 @@ async function streamInner(
       model: opts.model,
       stream: true,
       messages: [{ role: "system", content: opts.system }, ...opts.history],
+      options: { num_ctx: contextSizeFor(opts.system, opts.history) },
     }),
   });
   if (!res.ok || !res.body)

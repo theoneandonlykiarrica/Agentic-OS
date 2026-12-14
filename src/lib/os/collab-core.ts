@@ -68,16 +68,29 @@ export function agentTurns(t: Thread) {
 /** Reads "Stanley: do X" style assignments a coordinator wrote as prose instead of handoff blocks. */
 export function parseProseAssignments(text: string, workers: { id: AgentId; name: string }[]) {
   const found = new Map<AgentId, string>();
+  const add = (id: AgentId, task: string) =>
+    found.set(id, found.has(id) ? `${found.get(id)}; ${task}` : task);
   for (const line of text.split("\n")) {
     const clean = line
       .replace(/[*_`]/g, "")
       .replace(/^\s*(?:[-•]|\d+[.)])\s*/, "")
       .trim();
     for (const w of workers) {
-      const m = new RegExp(`^@?${w.name}\\b\\s*(?:[:\\-–—]|will|should|to)\\s*(.{12,})$`, "i").exec(
-        clean,
-      );
-      if (m && !found.has(w.id)) found.set(w.id, m[1]!.trim());
+      const role = String.raw`(?:\([^)]*\)\s*)?`;
+      const lead = new RegExp(
+        String.raw`^@?${w.name}\b\s*${role}(?:[:\-–—]|will|should|to)\s*(.{12,})$`,
+        "i",
+      ).exec(clean);
+      if (lead) {
+        add(w.id, lead[1]!.trim());
+        continue;
+      }
+      // "Competitor research: Cookie (web) will identify 10-15 competitors."
+      const inline = new RegExp(
+        String.raw`^(.{3,80}?):\s*${w.name}\b\s*${role}(?:will|should)\s+(.{8,})$`,
+        "i",
+      ).exec(clean);
+      if (inline) add(w.id, `${inline[1]!.trim()}: ${inline[2]!.trim()}`);
     }
   }
   return found;

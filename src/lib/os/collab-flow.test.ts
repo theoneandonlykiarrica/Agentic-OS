@@ -330,3 +330,45 @@ test("work assigned in Team chat is coordinated in Staff chatter and reported ba
   expect(update?.content).toContain('Update on "Porchlight deliverables" from Staff chatter');
   expect(update?.content).toContain("Consolidated findings");
 });
+
+test("each worker sees the team board and builds on earlier teammates' findings", async () => {
+  streamChat
+    .mockResolvedValueOnce(
+      "Team plan:\nStanley: Identify the strongest target audiences.\nKeisha: Find partners that reach the audiences Stanley identifies.",
+    )
+    .mockResolvedValueOnce(
+      "Strongest audience: adult children coordinating care for aging parents. Source: https://www.aarp.org/caregiving-in-the-us",
+    )
+    .mockResolvedValueOnce("Thanks Stanley. Keisha is next.")
+    .mockResolvedValueOnce(
+      "Building on Stanley's audience, Area Agencies on Aging reach adult children. Source: https://www.usaging.org",
+    )
+    .mockResolvedValueOnce("Consolidated plan for review.\n[DONE]");
+
+  const threadId = startThread({
+    title: "Porchlight research",
+    starter: "you",
+    participants: ["Kelly", "Stanley", "Keisha"],
+    opening: "Divide the Porchlight market research among yourselves and consolidate it.",
+  });
+  await vi.waitFor(() => {
+    expect(getState().threads.find((thread) => thread.id === threadId)?.status).toBe("done");
+  });
+
+  const stanleyBrief = streamChat.mock.calls[1]?.[0].history.at(-1).content as string;
+  expect(stanleyBrief).toContain("Divide the Porchlight market research");
+  expect(stanleyBrief).toContain(
+    "- Stanley: Identify the strongest target audiences. (you, working now)",
+  );
+  expect(stanleyBrief).toContain(
+    "- Keisha: Find partners that reach the audiences Stanley identifies. (up next)",
+  );
+
+  const keishaBrief = streamChat.mock.calls[3]?.[0].history.at(-1).content as string;
+  expect(keishaBrief).toContain("- Stanley: Identify the strongest target audiences. (done)");
+  expect(keishaBrief).toContain("TEAMMATES' FINDINGS SO FAR");
+  expect(keishaBrief).toContain("adult children coordinating care for aging parents");
+  expect(keishaBrief).toContain(
+    "Your assignment: Find partners that reach the audiences Stanley identifies.",
+  );
+});

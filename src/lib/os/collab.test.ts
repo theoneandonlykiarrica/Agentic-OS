@@ -170,3 +170,19 @@ Cookie is great.`;
     Tyrone: "Create a market trends report for Porchlight.",
   });
 });
+
+test("inline section assignments are recognized and a teammate can get more than one", () => {
+  const text = `1. **Target Audience & Market Demand**: Stanley (learning) will lead this effort.
+2. **Competitor & Alternative Solutions**: Cookie (open-ended web/tools) will identify 10-15 competitors.
+3. **Paid Advertising**: Stanley (learning) will investigate affordable ways to reach customers.`;
+  const found = parseProseAssignments(text, [
+    { id: "Stanley", name: "Stanley" },
+    { id: "Cookie", name: "Cookie" },
+  ]);
+  expect(found.get("Cookie")).toBe(
+    "Competitor & Alternative Solutions: identify 10-15 competitors.",
+  );
+  expect(found.get("Stanley")).toBe(
+    "Target Audience & Market Demand: lead this effort.; Paid Advertising: investigate affordable ways to reach customers.",
+  );
+});
