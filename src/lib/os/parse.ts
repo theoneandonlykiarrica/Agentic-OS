@@ -38,6 +38,19 @@ export function parseLooseJson(body: string): unknown {
   }
 }
 
+// One action fence may hold an array or one JSON object per line.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function parseActionValues(body: string): any[] {
+  try {
+    const j = parseLooseJson(body);
+    return Array.isArray(j) ? j : [j];
+  } catch (error) {
+    const lines = body.split("\n").filter((l) => l.trim());
+    if (lines.length < 2 || !lines.every((l) => l.trim().startsWith("{"))) throw error;
+    return lines.map((l) => JSON.parse(l));
+  }
+}
+
 export function parseBlocks(raw: string): Parsed {
   const out: Parsed = {
     text: raw,
@@ -92,13 +105,15 @@ export function parseBlocks(raw: string): Parsed {
     .replace(re, (_m, kind: string, body: string) => {
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const j = parseLooseJson(body) as any;
-        if (kind === "action" && typeof j.type === "string")
-          out.actions.push({
-            type: j.type,
-            summary: String(j.summary ?? j.type),
-            params: j.params ?? {},
-          });
+        const j = kind === "action" ? parseActionValues(body) : (parseLooseJson(body) as any);
+        if (kind === "action")
+          for (const a of j)
+            if (a && typeof a.type === "string")
+              out.actions.push({
+                type: a.type,
+                summary: String(a.summary ?? a.type),
+                params: a.params ?? {},
+              });
         if (kind === "handoff" && typeof j.to === "string")
           out.handoffs.push({ to: j.to, message: String(j.message ?? "") });
         if (kind === "note" && typeof j.title === "string")

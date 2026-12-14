@@ -96,3 +96,14 @@ test("a fence labelled with an action type is recovered as that action", () => {
     },
   ]);
 });
+
+test("an action fence with one JSON object per line runs every action", () => {
+  const parsed = parseBlocks(
+    '```action\n{"type":"read_url","summary":"A","params":{"url":"https://a.example"}}\n{"type":"read_url","summary":"B","params":{"url":"https://b.example"}}\n```',
+  );
+  expect(parsed.invalidBlocks).toBe(0);
+  expect(parsed.actions.map((a) => a.params["url"])).toEqual([
+    "https://a.example",
+    "https://b.example",
+  ]);
+});
