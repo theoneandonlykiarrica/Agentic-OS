@@ -237,14 +237,22 @@ The user has been idle in this chat. Start a conversation only if you have a con
   // A new plan becomes a task that does the research itself; don't also run this turn's lookups.
   const plansWillRun =
     !opts.proactive && !opts.taskExecution && parsed.plans.length > 0 && !!taskRunner;
-  const auto =
-    depth < 3 && !plansWillRun
-      ? allowed.filter(
-          (a) =>
-            opts.proactive ||
-            shouldAutoRunRead(a.type, st.settings.autoRead, st.settings.autonomousResearch),
-        )
-      : [];
+  const autoEligible = allowed.filter(
+    (a) =>
+      opts.proactive ||
+      shouldAutoRunRead(a.type, st.settings.autoRead, st.settings.autonomousResearch),
+  );
+  const auto = depth < 3 && !plansWillRun ? autoEligible : [];
+  // Past the lookup limit, auto-run lookups are dropped instead of piling into Approvals and stalling the task.
+  const skippedLookups = !opts.proactive && depth >= 3 && !plansWillRun ? autoEligible : [];
+  if (skippedLookups.length)
+    trace({
+      kind: "tool",
+      agent: agentId,
+      taskId: opts.taskId,
+      message: `Skipped ${skippedLookups.length} lookup(s) past the per-turn limit`,
+      detail: skippedLookups.map((a) => a.summary).join("; "),
+    });
   const notionActions =
     !opts.proactive && st.settings.autonomousResearch
       ? allowed.filter((a) => a.type === "notion_create_page")
@@ -253,7 +261,9 @@ The user has been idle in this chat. Start a conversation only if you have a con
   const notionDestination = st.notionAgentPages?.[agentId] || st.settings.notionParentId;
   const queued = opts.proactive
     ? []
-    : allowed.filter((a) => !auto.includes(a) && !notionActions.includes(a));
+    : allowed.filter(
+        (a) => !auto.includes(a) && !skippedLookups.includes(a) && !notionActions.includes(a),
+      );
   const unresolvedRead = queued.some((a) => isRead(a.type));
   const task = opts.taskId ? st.tasks.find((t) => t.id === opts.taskId) : undefined;
   const rootTask = task?.parentId ? st.tasks.find((t) => t.id === task.parentId) : task;
@@ -363,6 +373,9 @@ The user has been idle in this chat. Start a conversation only if you have a con
       ),
       notionResult,
       publishNotice,
+      skippedLookups.length
+        ? `Lookup limit reached for this turn, so ${skippedLookups.length} more lookup${skippedLookups.length === 1 ? " was" : "s were"} skipped. Findings above come from the lookups already run.`
+        : "",
       plansWillRun && !opts.from
         ? "I'm working through this plan in the background and will post progress here (see Tasks)."
         : "",

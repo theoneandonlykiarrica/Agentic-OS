@@ -249,3 +249,16 @@ test("intermediate task steps cannot publish to Notion and the assignment surviv
     getState().events.some((e) => e.kind === "notion" && e.message.startsWith("Skipped")),
   ).toBe(true);
 });
+
+test("lookups past the per-turn limit are skipped instead of waiting in Approvals", async () => {
+  const search =
+    'Checking more sources.\n```action\n{"type":"web_search","summary":"Search caregiving apps","params":{"query":"caregiving coordination apps"}}\n```';
+  streamChat.mockResolvedValue(search);
+  execute.mockResolvedValue({ ok: true, result: "Source: https://example.com/research" });
+
+  const reply = await ask("Cookie", "Research caregiving apps.");
+
+  expect(execute).toHaveBeenCalledTimes(3);
+  expect(getState().approvals).toEqual([]);
+  expect(reply.content).toContain("Lookup limit reached");
+});
