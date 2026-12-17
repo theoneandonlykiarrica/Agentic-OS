@@ -257,6 +257,38 @@ function SettingsPage() {
               )}
             </div>
           ))}
+          <div>
+            <Label htmlFor="checker-model">Step checker</Label>
+            <p className="text-xs text-muted-foreground">
+              Checks each task step&apos;s work before it counts as done. A larger model here (for
+              example qwen2.5:14b) catches unfinished work more reliably.
+            </p>
+            {models?.length ? (
+              <select
+                id="checker-model"
+                className="mt-1 w-full rounded-md border bg-background p-2 text-sm"
+                value={st.checkerModel ?? ""}
+                onChange={(e) => set({ checkerModel: e.target.value })}
+              >
+                <option value="">Use each agent&apos;s model</option>
+                {[st.checkerModel, ...models]
+                  .filter((model): model is string => Boolean(model))
+                  .filter((model, index, all) => all.indexOf(model) === index)
+                  .map((model) => (
+                    <option key={model} value={model}>
+                      {model}
+                    </option>
+                  ))}
+              </select>
+            ) : (
+              <Input
+                id="checker-model"
+                value={st.checkerModel ?? ""}
+                onChange={(e) => set({ checkerModel: e.target.value })}
+                placeholder="Use each agent's model"
+              />
+            )}
+          </div>
         </div>
       </section>
       <section className="glass space-y-3 rounded-3xl p-5">

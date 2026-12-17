@@ -8,6 +8,13 @@ export function modelForAgent(settings: Pick<Settings, "model" | "agentModels">,
   return settings.agentModels[agent] || settings.model;
 }
 
+export function modelForChecker(
+  settings: Pick<Settings, "model" | "agentModels" | "checkerModel">,
+  agent: AgentId,
+) {
+  return settings.checkerModel || modelForAgent(settings, agent);
+}
+
 export async function checkOllama(url: string): Promise<string[] | null> {
   try {
     const r = await fetch(`${url}/api/tags`);

@@ -14,11 +14,12 @@ vi.mock("./runtime", () => ({
 }));
 vi.mock("./llm", () => ({
   modelForAgent: () => "local-model",
+  modelForChecker: () => "local-model",
   streamChat,
 }));
 
 import { getState, setState, type Task } from "./store";
-import { runTask } from "./task-manager";
+import { reportTitle, runTask } from "./task-manager";
 
 const originalState = structuredClone(getState());
 const assignment: Task = {
@@ -168,7 +169,7 @@ test("a verified Notion report written in prose is published from the findings",
     id: "reply",
     role: "assistant",
     content:
-      'Finding A: CareZone shares calendars. https://example.com/a\n\n```action\n{"type":"notion_create_page","params":{"title":"R","body":"cut',
+      'Finding A: CareZone shares calendars. https://example.com/a\n\nWhat would you like to do next?\n\n```action\n{"type":"notion_create_page","params":{"title":"R","body":"cut',
     at: 1,
   });
   streamChat.mockResolvedValue(evaluation("complete", "Finding A: CareZone shares calendars."));
@@ -177,10 +178,11 @@ test("a verified Notion report written in prose is published from the findings",
 
   expect(status).toBe("completed");
   const [, , title, body] = publishTaskReport.mock.calls[0]!;
-  expect(title).toBe("Publish report to Notion");
+  expect(title).toBe("Report");
   expect(body).toContain("Finding A: CareZone shares calendars.");
   expect(body).toContain("- https://example.com/a");
   expect(body).not.toContain("notion_create_page");
+  expect(body).not.toContain("What would you like");
 });
 
 test("an evaluator reply that is not valid JSON is asked for again instead of failing the task", async () => {
@@ -198,4 +200,14 @@ test("an evaluator reply that is not valid JSON is asked for again instead of fa
 
   expect(await runTask("assignment")).toBe("completed");
   expect(streamChat).toHaveBeenCalledTimes(2);
+});
+
+test("report titles drop the publishing instruction", () => {
+  expect(
+    reportTitle("Publish a comparison report of the top 3 caregiver coordination apps to Notion"),
+  ).toBe("Comparison report of the top 3 caregiver coordination apps");
+  expect(reportTitle("Research and publish caregiver app findings in Notion")).toBe(
+    "Caregiver app findings",
+  );
+  expect(reportTitle("Caregiver apps")).toBe("Caregiver apps");
 });

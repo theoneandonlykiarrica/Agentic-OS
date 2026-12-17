@@ -187,6 +187,7 @@ export interface Settings {
   ollamaUrl: string;
   model: string;
   agentModels: Partial<Record<AgentId, string>>;
+  checkerModel: string; // model that checks task steps; empty uses the agent's model
   voice: boolean;
   autoSpeak: boolean;
   avatar: string;
@@ -294,6 +295,7 @@ const initial: State = {
     ollamaUrl: "http://localhost:11434",
     model: "llama3.1:8b",
     agentModels: {},
+    checkerModel: "",
     voice: true,
     autoSpeak: true,
     voiceEngine: "natural",
@@ -503,6 +505,8 @@ function normalizeImport(raw: unknown): State {
       throw new Error("Invalid backup field: settings.agentModels");
     importedSettings.agentModels = settings["agentModels"] as Settings["agentModels"];
   }
+  if (typeof settings["checkerModel"] === "string")
+    importedSettings.checkerModel = settings["checkerModel"];
   if (typeof settings.voice === "boolean") importedSettings.voice = settings.voice;
   if (typeof settings.autoSpeak === "boolean") importedSettings.autoSpeak = settings.autoSpeak;
   if (settings.voiceEngine === "natural" || settings.voiceEngine === "system")

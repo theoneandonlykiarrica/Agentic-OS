@@ -1,6 +1,6 @@
 import { TOOL_PREFIX, ask, publishTaskReport, registerTaskRunner } from "./runtime";
 import { trace } from "./trace";
-import { modelForAgent, streamChat } from "./llm";
+import { modelForChecker, streamChat } from "./llm";
 import { routeIntent } from "./router-intent";
 import { getState, setState, uid, type Task, type TaskStatus } from "./store";
 import { parseTaskEvaluation, taskCanRun, transitionTask } from "./task-core";
@@ -83,13 +83,29 @@ function missingNotionPage(task: Task) {
   return "No Notion page was created, so this is not done. Emit one notion_create_page action now, in a fence labelled exactly action, with the complete report (all findings and source links) in params.body.";
 }
 
+// Agent narration ("Let me search…", "What would you like to do next?") that doesn't belong in a report.
+const CHATTER =
+  /^\s*(?:\*\*)?(?:let(?:'s| me| us)|i(?:'ll| will| am going to)|now that|upon reviewing|to (?:research|compare|complete|gather)|here(?:'s| is) (?:the updated plan|what i)|please (?:let me know|wait)|what would you like|would you like|shall i|should i|the acceptance criteria|the findings from this step|step \d+ (?:is )?(?:complete|done))/i;
+
 const proseOf = (text: string) =>
   text
     .replace(/```[\s\S]*?(?:```|$)/g, "")
     .split("\n\n")
-    .filter((p) => p.trim() && !p.startsWith(TOOL_PREFIX))
+    .filter((p) => p.trim() && !p.startsWith(TOOL_PREFIX) && !CHATTER.test(p))
     .join("\n\n")
     .trim();
+
+// "Publish a comparison report of X to Notion" → "Comparison report of X".
+export const reportTitle = (title: string) => {
+  const t = title
+    .replace(
+      /^\s*(?:(?:research|publish|create|write|compile|produce|prepare)(?:\s+and)?\s+)+(?:an?\s+|the\s+)?/i,
+      "",
+    )
+    .replace(/\s+(?:to|in|on|as a)\s+(?:a\s+)?notion(?:\s+page)?\s*\.?$/i, "")
+    .trim();
+  return t ? t[0]!.toUpperCase() + t.slice(1) : title;
+};
 
 // Builds the Notion report from every step's verified findings and publishes it.
 async function publishFindings(task: Task) {
@@ -99,10 +115,15 @@ async function publishFindings(task: Task) {
         .tasks.filter((t) => t.parentId === task.parentId)
         .sort((a, b) => a.at - b.at)
     : [task];
-  const sections = steps
-    .map((s) => [s.title, proseOf(s.result ?? "")] as const)
-    .filter(([, text]) => text)
-    .map(([title, text]) => (steps.length > 1 ? `## ${title}\n\n${text}` : text));
+  // The final step's verified write-up is the report; earlier steps are only used if it's thin.
+  const finalReport = proseOf(steps.at(-1)?.result ?? "");
+  const sections =
+    finalReport.length >= 600
+      ? [finalReport]
+      : steps
+          .map((s) => [s.title, proseOf(s.result ?? "")] as const)
+          .filter(([, text]) => text)
+          .map(([title, text]) => (steps.length > 1 ? `## ${title}\n\n${text}` : text));
   const urls = [
     ...new Set(steps.flatMap((s) => (s.result ?? "").match(/https?:\/\/[^\s)\]>"'`]+/g) ?? [])),
   ];
@@ -112,7 +133,7 @@ async function publishFindings(task: Task) {
   ]
     .filter(Boolean)
     .join("\n\n");
-  return publishTaskReport(taskAgent(task), task.id, root.title, body);
+  return publishTaskReport(taskAgent(task), task.id, reportTitle(root.title), body);
 }
 
 function getTask(taskId: string) {
@@ -164,7 +185,7 @@ async function evaluate(task: Task, work: string) {
   const callEvaluator = (history: { role: "user" | "assistant"; content: string }[]) =>
     streamChat({
       url: state.settings.ollamaUrl,
-      model: modelForAgent(state.settings, agent),
+      model: modelForChecker(state.settings, agent),
       system:
         'You are an independent acceptance evaluator. Evaluate only the supplied work against the exact criteria. A claim that something is done is not evidence. Return exactly one check per supplied criterion, in the same order, copying the criterion text exactly; do not add criteria of your own. For each criterion, quote a short exact substring (under 150 characters, on one line) from the supplied work as evidence; if none supports it, mark it false. Do not invent evidence. Return only JSON with shape {"decision":"complete"|"continue"|"blocked","checks":[{"criterion":"exact criterion","pass":true|false,"evidence":"exact quote or empty"}],"feedback":"specific next action or blocker"}. Use complete only when every criterion has direct evidence.',
       history,
