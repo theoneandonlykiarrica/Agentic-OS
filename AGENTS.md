@@ -44,7 +44,7 @@ use the editor.
 - Self-hosted credentials come from `.env` written by `scripts/setup.ts`; Google uses a refresh token exchanged in `providers.ts`, so never require short-lived tokens.
 - Staff conversations live in `src/lib/os/collab.ts`: each turn is a separate single-agent model call with only that agent's persona; turn-taking rules are pure in `collab-core.ts`.
 - Conversation prompts may retrieve a small, relevant excerpt from any agent chat, team chat, or staff thread via `src/lib/os/memory.ts`; this memory is local-only and bounded.
-- `settings.model` is the Ollama default; `settings.agentModels` optionally assigns an installed local model per agent. Route all agent and staff calls through `modelForAgent` in `llm.ts`.
+- `settings.model` is the Ollama default; `settings.agentModels` optionally assigns an installed local model per agent. Route all agent and staff calls through `modelForAgent` in `llm.ts`; task-step evaluation uses `modelForChecker` (`settings.checkerModel`, falling back to the agent model).
 - Home team chat recognizes social and activity requests. Social/activity threads use a no-tools, no-work-artifacts prompt; keep their behavior distinct from work huddles.
 - Measurement: `metrics.ts` records every model call (via `streamChat` `track`), tool run and approval decision locally; evaluations live in `evals.ts` as cases with pure checks (`scoreOutput`). Add a case there when adding an agent or rule.
 - Uploaded documents: text is extracted in the browser (`docs.ts`: pdf.js, mammoth) and stored in IndexedDB; only metadata is in the store. Agents read long files part by part via the `read_document` read action.
