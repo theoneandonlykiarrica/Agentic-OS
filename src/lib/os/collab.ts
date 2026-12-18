@@ -27,7 +27,12 @@ import { isLowRiskWrite, isRead, shouldAutoRunRead } from "./actions";
 import { execute } from "./executors";
 import { buildSkillContext } from "./skills";
 import { buildSharedConversationMemory } from "./memory";
-import { mergeNotionActions, prepareNotionParams } from "./notion-deliverable";
+import {
+  mergeNotionActions,
+  prepareNotionParams,
+  sourceUrls,
+  withSources,
+} from "./notion-deliverable";
 import { trace } from "./trace";
 import { asksForDirection, needsContinuation } from "./continuation";
 
@@ -173,7 +178,7 @@ Speak ONLY as ${agent.name}. The coordinator is ${coordinator ? nameOf(coordinat
 If you are the coordinator, your first message is the team plan everyone follows. Put each teammate on its own line as "Name: task", ordered so later work builds on earlier findings (for example audiences before messaging), then hand off to the first teammate. After each report, hand off to the next teammate and name the earlier findings they should build on. Finally synthesize every report. Do not make teammates repeat the plan or each other's work.
 If you are not the coordinator, work only on the task assigned to you. Read the TEAM BOARD and TEAMMATES' FINDINGS: build on what teammates already found and credit them by name, research only what your task still needs, and never repeat their work, re-plan, or re-delegate.
 The coordinator must assign each teammate at most once in this huddle. Already assigned: ${alreadyAssigned.map(nameOf).join(", ") || "none"}.
-Use lookups for your assignment when useful, then base your report on the returned results. Include concrete findings, proposals, and source links where relevant. Keep coordination messages short; a research report may be up to 350 words.
+Use lookups for your assignment when useful, then base your report on the returned results. Include concrete findings, proposals, and source links where relevant. State prices, ratings, reviews, dates and statistics only when a lookup result or source contains them; otherwise write "not found in sources". Keep coordination messages short; a research report may be up to 350 words.
 SOURCE DEPTH: Do not stop after a search or with a bare reference list. Open promising result URLs with read_url, compare at least two relevant sources when available, distinguish verified facts from claims, and report concrete conclusions with links.
 Workers report findings in this thread and must not create Notion pages. The coordinator publishes one consolidated Notion page only after all work and handoffs are complete, then ends with ${"[DONE]"}. Autonomous research is ${st.settings.autonomousResearch ? "enabled" : "disabled"}: web lookups always run automatically; when enabled, notes, reminders, email drafts and that final Notion page also run automatically. Sending, calling, booking, paying and other outward actions still require approval. Never claim a page exists until you receive its tool result.`;
   const sys =
@@ -398,7 +403,18 @@ If you are the coordinator, use this page as parentId for the final consolidated
         agent: me,
         type: notionAction.type,
         summary: notionAction.summary,
-        params: { ...prepared.params, parentId: notionDestination },
+        params: {
+          ...prepared.params,
+          body: withSources(
+            String(prepared.params["body"]),
+            sourceUrls(
+              [...t.messages.map((m) => m.content), ...history.map((h) => h.content), p.text].join(
+                "\n",
+              ),
+            ),
+          ),
+          parentId: notionDestination,
+        },
       });
       notionResult = `[tool result] ${notionAction.summary} (notion_create_page)${r.ok ? "" : " FAILED"}:\n${r.result}`;
       trace({

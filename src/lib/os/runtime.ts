@@ -22,7 +22,13 @@ import { buildSkillContext } from "./skills";
 import { isEmailReadRequest, recentEmailQuery } from "./email-workflow";
 import { buildSharedConversationMemory } from "./memory";
 import { trace } from "./trace";
-import { mergeNotionActions, notionUrlFrom, prepareNotionParams } from "./notion-deliverable";
+import {
+  mergeNotionActions,
+  notionUrlFrom,
+  prepareNotionParams,
+  sourceUrls,
+  withSources,
+} from "./notion-deliverable";
 import {
   CONTINUE_NUDGE,
   INVALID_BLOCK_NUDGE,
@@ -174,7 +180,8 @@ If this task has multiple stages, keep working in the background, consult teamma
 NOTION DELIVERABLES:
 This agent's Notion workspace page ID is ${st.notionAgentPages?.[agentId] ?? "not set"}.
 Autonomous research is ${st.settings.autonomousResearch ? "enabled" : "disabled"}.
-When the user requests a durable deliverable, use notion_create_page with source links and concise findings. Do not publish incidental chat replies. When enabled, public web lookups and requested Notion pages run automatically; when disabled, they follow the normal approval settings. For research, use public web lookups; if specialist help is needed, hand off to Cookie or Kelly.`);
+When the user requests a durable deliverable, use notion_create_page with source links and concise findings.
+FACTS: State prices, ratings, reviews, dates and statistics only when a lookup result or source you read contains them, and cite that source. If no lookup returned it, write "not found in sources" instead of guessing. Do not publish incidental chat replies. When enabled, public web lookups and requested Notion pages run automatically; when disabled, they follow the normal approval settings. For research, use public web lookups; if specialist help is needed, hand off to Cookie or Kelly.`);
   const prompt = opts.proactive
     ? `\nPROACTIVE IDLE CHECK-IN:
 The user has been idle in this chat. Start a conversation only if you have a concrete, timely, genuinely useful follow-up, question, or idea grounded in the conversation or saved project context. Avoid generic greetings, invented progress, and repeating old suggestions. You may do read-only public web research with web_search or read_url when it materially improves the message. Do not create tasks, plans, notes, projects, reminders, calendar events, approvals, or messages outside this chat. Do not send emails, make changes, or hand off work. If there is no useful message to share, reply exactly ${NO_PROACTIVE_MESSAGE}.`
@@ -322,7 +329,14 @@ The user has been idle in this chat. Start a conversation only if you have a con
         agent: agentId,
         type: notionAction.type,
         summary: notionAction.summary,
-        params: { ...prepared.params, parentId: notionDestination },
+        params: {
+          ...prepared.params,
+          body: withSources(
+            String(prepared.params["body"]),
+            sourceUrls([...history.map((m) => m.content), ...(opts.transcript ?? [])].join("\n")),
+          ),
+          parentId: notionDestination,
+        },
       });
       notionResult = `${TOOL_PREFIX} ${notionAction.summary} (notion_create_page)${r.ok ? "" : " FAILED"}:\n${r.result}`;
       const url = r.ok ? notionUrlFrom(r.result) : undefined;

@@ -170,6 +170,7 @@ function assignmentPrompt(task: Task, attempt: number, feedback: string, context
         : "If the deliverable is a Notion page, publish it exactly once with notion_create_page and put the complete report (all findings, details and source links) in params.body. Do not use placeholder text or image URLs you have not verified."
       : "Do not publish to Notion or produce the final deliverable in this step. Write this step's findings in full in your reply so the next step can use them.",
     "If you need information, emit the action block now instead of saying you will look it up.",
+    'State prices, ratings, reviews, dates and statistics only when a lookup result or source contains them; otherwise write "not found in sources".',
     "Work on the assignment now. Follow the existing approval process for any action that requires approval. Report concrete results and evidence for each acceptance criterion. Do not claim completion without evidence.",
   ]
     .filter(Boolean)

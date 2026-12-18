@@ -3,6 +3,8 @@ import {
   mergeNotionActions,
   notionUrlFrom,
   prepareNotionParams,
+  sourceUrls,
+  withSources,
 } from "./notion-deliverable";
 import { needsContinuation } from "./continuation";
 import { parseBlocks } from "./parse";
@@ -92,4 +94,22 @@ test("several page requests from one reply are merged into one page with a secti
     title: "Comparison",
     body: "Three apps compared.\n\n## CareLinx\n\nMatches caregivers.",
   });
+});
+
+test("lists lookup URLs that the report body does not already cite", () => {
+  const text = [
+    "[tool result] Find apps (web_search):\n1. CareZone https://a.example/review.\n2. Logo https://a.example/logo.png",
+    "[tool result] Read page (read_url):\nhttps://b.example/about",
+    "[tool result] Publish (notion_create_page):\nCreated Notion page https://notion.so/x.",
+    "Invented https://made.up/page",
+  ].join("\n\n");
+  const urls = sourceUrls(text);
+  expect(urls).toEqual(["https://a.example/review", "https://b.example/about"]);
+  expect(withSources("Report citing https://a.example/review", urls)).toBe(
+    "Report citing https://a.example/review\n\n## Sources\n\n- https://b.example/about",
+  );
+  expect(withSources("Report\n\n## Sources\n- https://a.example/review", urls)).toBe(
+    "Report\n\n## Sources\n- https://a.example/review\n- https://b.example/about",
+  );
+  expect(withSources("Report", [])).toBe("Report");
 });

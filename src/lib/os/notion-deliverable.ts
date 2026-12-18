@@ -54,6 +54,31 @@ export function prepareNotionParams(
   };
 }
 
+const URL_RE = /https?:\/\/[^\s)\]>"'`]+/g;
+const IMAGE_RE = /\.(?:png|jpe?g|gif|webp|svg)(?:\?|$)/i;
+
+/** URLs returned by web_search / read_url tool results in the given text. */
+export function sourceUrls(text: string) {
+  const urls = text
+    .split("[tool result]")
+    .slice(1)
+    .filter((chunk) => /^[^\n]*\((?:web_search|read_url)\):/.test(chunk))
+    .flatMap((chunk) => chunk.match(URL_RE) ?? [])
+    .map((url) => url.replace(/[.,;:]+$/, ""))
+    .filter((url) => !IMAGE_RE.test(url));
+  return [...new Set(urls)].slice(0, 20);
+}
+
+/** Appends a Sources section listing lookup URLs the report body doesn't already cite. */
+export function withSources(body: string, urls: string[]) {
+  const missing = urls.filter((url) => !body.includes(url));
+  if (!missing.length) return body;
+  const list = missing.map((url) => `- ${url}`).join("\n");
+  return /^#+\s*sources\b/im.test(body)
+    ? `${body.trimEnd()}\n${list}`
+    : `${body.trimEnd()}\n\n## Sources\n\n${list}`;
+}
+
 export const notionUrlFrom = (result: string) =>
   result.match(/Created Notion page (\S+?)\.?(?:\s|$)/)?.[1];
 
