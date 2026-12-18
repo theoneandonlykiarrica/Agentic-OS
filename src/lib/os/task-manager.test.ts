@@ -183,6 +183,9 @@ test("a verified Notion report written in prose is published from the findings",
   expect(body).toContain("- https://example.com/a");
   expect(body).not.toContain("notion_create_page");
   expect(body).not.toContain("What would you like");
+  expect(streamChat.mock.calls[0]![0].history[0].content).toContain(
+    "the app publishes the report text",
+  );
 });
 
 test("an evaluator reply that is not valid JSON is asked for again instead of failing the task", async () => {
@@ -200,6 +203,25 @@ test("an evaluator reply that is not valid JSON is asked for again instead of fa
 
   expect(await runTask("assignment")).toBe("completed");
   expect(streamChat).toHaveBeenCalledTimes(2);
+});
+
+test("a step is retried when the evaluator never returns valid JSON", async () => {
+  ask.mockResolvedValue({
+    id: "reply",
+    role: "assistant",
+    content: "Finding A: public source https://example.com/a.",
+    at: 1,
+  });
+  streamChat
+    .mockResolvedValueOnce("not json")
+    .mockResolvedValueOnce("not json")
+    .mockResolvedValueOnce("not json")
+    .mockResolvedValueOnce(
+      evaluation("complete", "Finding A: public source https://example.com/a."),
+    );
+
+  expect(await runTask("assignment")).toBe("completed");
+  expect(ask).toHaveBeenCalledTimes(2);
 });
 
 test("report titles drop the publishing instruction", () => {

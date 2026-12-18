@@ -61,19 +61,22 @@ function stepPosition(task: Task) {
   return { parent, index: steps.findIndex((t) => t.id === task.id) + 1, total: steps.length };
 }
 
-// A step whose deliverable is a Notion page only passes once the page actually exists.
-function missingNotionPage(task: Task) {
+// The final step of a task whose deliverable is a Notion page that hasn't been published yet.
+function notionPagePending(task: Task) {
   const step = stepPosition(task);
-  if (step && step.index !== step.total) return "";
+  if (step && step.index !== step.total) return false;
   const spec = [
     task.title,
     task.objective,
     task.deliverable,
     ...(task.acceptanceCriteria ?? []),
   ].join(" ");
-  if (!/notion/i.test(spec)) return "";
-  const root = getTask(task.parentId ?? task.id);
-  if (root?.deliverableUrl) return "";
+  return /notion/i.test(spec) && !getTask(task.parentId ?? task.id)?.deliverableUrl;
+}
+
+// A step whose deliverable is a Notion page only passes once the page actually exists.
+function missingNotionPage(task: Task) {
+  if (!notionPagePending(task)) return "";
   trace({
     kind: "notion",
     agent: task.agent,
@@ -85,7 +88,7 @@ function missingNotionPage(task: Task) {
 
 // Agent narration ("Let me search…", "What would you like to do next?") that doesn't belong in a report.
 const CHATTER =
-  /^\s*(?:\*\*)?(?:let(?:'s| me| us)|i(?:'ll| will| am going to)|now that|upon reviewing|to (?:research|compare|complete|gather)|here(?:'s| is) (?:the updated plan|what i)|please (?:let me know|wait)|what would you like|would you like|shall i|should i|the acceptance criteria|the findings from this step|step \d+ (?:is )?(?:complete|done))/i;
+  /^\s*(?:\*\*)?(?:let(?:'s| me| us)|i(?:'ll| will| am going to)|now that|upon reviewing|to (?:research|compare|complete|gather)|here(?:'s| is) (?:the updated plan|what i)|please (?:let me know|wait)|what would you like|would you like|shall i|should i|the acceptance criteria|the findings from this step|step \d+(?:\/\d+)? (?:is )?(?:complete|done))/i;
 
 const proseOf = (text: string) =>
   text
@@ -180,6 +183,12 @@ async function evaluate(task: Task, work: string) {
   const request = JSON.stringify({
     objective: task.objective || task.title,
     criteria,
+    // The app publishes verified report text itself, so the page can't exist before this check.
+    ...(state.settings.autonomousResearch && notionPagePending(task)
+      ? {
+          note: "After this check passes, the app publishes the report text from the work to Notion. For criteria about creating or publishing the Notion page, pass them when the work contains the complete report; do not require a page link.",
+        }
+      : {}),
     work: work.slice(-18_000),
   });
   const callEvaluator = (history: { role: "user" | "assistant"; content: string }[]) =>
@@ -194,14 +203,14 @@ async function evaluate(task: Task, work: string) {
     });
   let raw = await callEvaluator([{ role: "user", content: request }]);
   let result = parseTaskEvaluation(raw, criteria, work);
-  if (!result) {
+  for (let retry = 0; !result && retry < 2; retry += 1) {
     raw = await callEvaluator([
       { role: "user", content: request },
       { role: "assistant", content: raw },
       {
         role: "user",
         content:
-          "That was not valid JSON. Reply again with only the JSON object, keeping each evidence quote under 150 characters and on one line.",
+          "That was not valid JSON. Reply again with only the JSON object, keeping each evidence quote under 150 characters, on one line, and without double quotes inside it.",
       },
     ]);
     result = parseTaskEvaluation(raw, criteria, work);
@@ -310,6 +319,11 @@ async function continueUntilTerminal(
     }
     if (isCancelled(taskId)) return "cancelled";
     if (!result) {
+      if (attempt < MAX_ATTEMPTS) {
+        feedback =
+          "Your work could not be verified. Restate your findings with the evidence for each criterion.";
+        continue;
+      }
       moveTask(taskId, "failed", {
         error: "The evaluator returned invalid structured output.",
         progress: "Could not verify the task; it was not marked complete.",
